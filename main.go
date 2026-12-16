@@ -24,6 +24,41 @@ import (
 )
 
 func main() {
+	// The service subcommands are told apart before parsing flags, which would not know what to do with them
+	handled, err := runServiceCommand()
+	if handled {
+		if err != nil {
+			kitslog.FatalError(slog.Default(), "failed to run the service command", err)
+		}
+
+		return
+	}
+
+	opts := parseOptions()
+
+	err = setLogger(opts.LogFile)
+	if err != nil {
+		kitslog.FatalError(slog.Default(), "failed to set up logging", err)
+	}
+
+	// A process started by the Windows service manager has to report to it, and stops when it says so
+	handled, err = runAsService(opts)
+	if err != nil {
+		kitslog.FatalError(slog.Default(), "failed to run as a service", err)
+	}
+	if handled {
+		return
+	}
+
+	err = run(signals.SignalContext(context.Background()), opts)
+	if err != nil {
+		kitslog.FatalError(slog.Default(), "tailsocks stopped unexpectedly", err)
+	}
+}
+
+// parseOptions parses the command-line flags
+// --help and --version print what was asked for and exit the process
+func parseOptions() *Options {
 	opts, err := ParseFlags()
 	if err != nil {
 		kitslog.FatalError(slog.Default(), "failed to parse flags", err)
@@ -38,8 +73,12 @@ func main() {
 		os.Exit(0)
 	}
 
-	setLogger()
+	return opts
+}
 
+// run brings up the tunnel and the proxies, and serves until ctx is canceled
+// It returns an error when the proxy stops serving on its own, so that whatever supervises the process restarts it
+func run(ctx context.Context, opts *Options) error {
 	// Parse TCP port-forwarding rules early so invalid input fails before we bring up the tunnel
 	forwards, err := ParsePortForwards(opts.TCPForwards)
 	if err != nil {
@@ -52,8 +91,6 @@ func main() {
 		kitslog.FatalError(slog.Default(), "invalid --auth-password", err)
 	}
 
-	ctx := signals.SignalContext(context.Background())
-
 	// Bring up the backend that carries every outbound connection
 	var b *backend
 	if opts.TailcatMode() {
@@ -62,6 +99,11 @@ func main() {
 		b, err = setupTailnet(ctx, opts)
 	}
 	if err != nil {
+		// Being told to stop while the tunnel is still coming up, for example while it waits for a login, is not a failure
+		if ctx.Err() != nil {
+			return nil //nolint:nilerr
+		}
+
 		kitslog.FatalError(slog.Default(), "failed to start the tunnel", err)
 	}
 
@@ -112,9 +154,12 @@ func main() {
 
 	// Wait until either the context is canceled, or the SOCKS5 server has stopped serving
 	// When the SOCKS5 proxy is disabled socksDone is nil, and receiving from a nil channel blocks forever, so the context becomes the only way out
+	var runErr error
 	select {
 	case <-ctx.Done():
 	case <-socksDone:
+		// The listener is only closed below, so the server stopping now means it failed
+		runErr = errors.New("the SOCKS5 server stopped")
 	}
 
 	slog.Info("Shutting down...")
@@ -122,12 +167,15 @@ func main() {
 		_ = socksListener.Close()
 	}
 	if httpServer != nil {
-		stopHTTPProxy(httpServer)
+		// The shutdown needs a context of its own, since ctx is canceled when the process is told to stop
+		stopHTTPProxy(httpServer) //nolint:contextcheck
 	}
 	for _, fl := range forwardListeners {
 		_ = fl.Close()
 	}
 	b.close()
+
+	return runErr
 }
 
 // backend is what a mode provides to the rest of the process: a dialer that reaches the outside world, the resolver that feeds it names, and a way to shut it down
@@ -164,13 +212,11 @@ func setupTailnet(ctx context.Context, opts *Options) (*backend, error) {
 	}
 
 	s := &tsnet.Server{
-		AuthKey:   authKey,
-		Dir:       opts.StateDir,
-		Hostname:  opts.Hostname,
-		Ephemeral: ephemeral,
-		Logf: func(format string, args ...any) {
-			slog.Info(fmt.Sprintf(format, args...), slog.String("scope", "tsnet"))
-		},
+		AuthKey:    authKey,
+		Dir:        opts.StateDir,
+		Hostname:   opts.Hostname,
+		Ephemeral:  ephemeral,
+		Logf:       newLogf(ctx, slog.Default().With(slog.String("scope", "tsnet")), slog.LevelInfo, opts.Verbose),
 		ControlURL: opts.LoginServer,
 	}
 
@@ -276,16 +322,29 @@ func getOAuth2AuthKey(ctx context.Context, ephemeral bool) (authKey string) {
 	return authKey
 }
 
-func setLogger() {
-	// Setup logger with tint handler if connected to a tty
+// setLogger sets up the default logger
+// With a log file, logs go there as JSON, since nobody reads a file at a terminal
+// Without one they go to stderr, with the tint handler if that is a tty
+func setLogger(logFile string) error {
 	var handler slog.Handler
-	if isatty.IsTerminal(os.Stderr.Fd()) || isatty.IsCygwinTerminal(os.Stderr.Fd()) {
+	switch {
+	case logFile != "":
+		w, err := newRotatingFile(logFile, logFileMaxSize)
+		if err != nil {
+			return err
+		}
+
+		handler = slog.NewJSONHandler(w, nil)
+	case isatty.IsTerminal(os.Stderr.Fd()) || isatty.IsCygwinTerminal(os.Stderr.Fd()):
 		handler = tint.NewTextHandler(os.Stderr, nil)
-	} else {
+	default:
 		handler = slog.NewJSONHandler(os.Stderr, nil)
 	}
+
 	logger := slog.New(handler)
 	slog.SetDefault(logger)
+
+	return nil
 }
 
 // warnIfNonLoopbackAddr logs a warning when a listener binds outside of loopback and authenticated is false, since anyone who can reach that address can then use the proxy

@@ -1,0 +1,185 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// serviceArgsFor parses args the way a normal run of tailsocks would, then builds the arguments of the service from them
+func serviceArgsFor(t *testing.T, args ...string) ([]string, string, error) {
+	t.Helper()
+
+	opts, err := parseArgs(t, args...)
+	require.NoError(t, err)
+
+	return serviceArgs(args, opts)
+}
+
+// TestServiceArgsDefaults verifies that the state directory and the log file are pinned to absolute paths, with the log file inside the state directory by default
+func TestServiceArgsDefaults(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	args, logFile, err := serviceArgsFor(t, "--exit-node", "home-server")
+	require.NoError(t, err)
+
+	stateDir := filepath.Join(dir, "tsnet-state")
+	wantLogFile := filepath.Join(stateDir, "tailsocks.log")
+
+	assert.Equal(t, []string{"--exit-node", "home-server", "--state-dir=" + stateDir, "--log-file=" + wantLogFile}, args)
+	assert.Equal(t, wantLogFile, logFile)
+}
+
+// TestServiceArgsAbsolutePaths verifies that absolute paths are kept as they are, and that the flags the user passed stay in front of the overrides
+func TestServiceArgsAbsolutePaths(t *testing.T) {
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
+	logFile := filepath.Join(stateDir, "logs", "service.log")
+
+	args, gotLogFile, err := serviceArgsFor(t, "-x", "home-server", "--state-dir", stateDir, "--log-file", logFile)
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{
+		"-x", "home-server", "--state-dir", stateDir, "--log-file", logFile,
+		"--state-dir=" + stateDir, "--log-file=" + logFile,
+	}, args)
+	assert.Equal(t, logFile, gotLogFile)
+}
+
+// TestServiceArgsRelativePaths verifies that relative paths are resolved against the directory install-service ran in, including the password file
+func TestServiceArgsRelativePaths(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	logFile := filepath.Join("state", "logs", "service.log")
+
+	args, gotLogFile, err := serviceArgsFor(t, "-x", "home-server", "-s", "state", "--log-file", logFile, "--auth-password", "@password.txt")
+	require.NoError(t, err)
+
+	wantLogFile := filepath.Join(dir, "state", "logs", "service.log")
+
+	assert.Equal(t, []string{
+		"-x", "home-server", "-s", "state", "--log-file", logFile, "--auth-password", "@password.txt",
+		"--state-dir=" + filepath.Join(dir, "state"),
+		"--log-file=" + wantLogFile,
+		"--auth-password=@" + filepath.Join(dir, "password.txt"),
+	}, args)
+	assert.Equal(t, wantLogFile, gotLogFile)
+}
+
+// TestServiceArgsTailcatPaths verifies that the token file and the client key of tailcat mode are made absolute
+func TestServiceArgsTailcatPaths(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	args, _, err := serviceArgsFor(t, "--experimental-tailcat", "@token.txt", "--tailcat-key", "key.json")
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{
+		"--experimental-tailcat", "@token.txt", "--tailcat-key", "key.json",
+		"--state-dir=" + filepath.Join(dir, "tsnet-state"),
+		"--log-file=" + filepath.Join(dir, "tsnet-state", "tailsocks.log"),
+		"--experimental-tailcat=@" + filepath.Join(dir, "token.txt"),
+		"--tailcat-key=" + filepath.Join(dir, "key.json"),
+	}, args)
+}
+
+// TestServiceArgsTailcatThrowawayKey verifies that 'new' is not mistaken for a path, and that a token passed directly is left alone
+func TestServiceArgsTailcatThrowawayKey(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	args, _, err := serviceArgsFor(t, "--experimental-tailcat", "tcsometoken", "--tailcat-key", "new")
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{
+		"--experimental-tailcat", "tcsometoken", "--tailcat-key", "new",
+		"--state-dir=" + filepath.Join(dir, "tsnet-state"),
+		"--log-file=" + filepath.Join(dir, "tsnet-state", "tailsocks.log"),
+	}, args)
+}
+
+// TestServiceArgsRejects verifies what install-service refuses: values a service cannot get when it starts, secrets that would be saved in its configuration, and a log outside the state directory
+func TestServiceArgsRejects(t *testing.T) {
+	tests := map[string]struct {
+		args    []string
+		wantErr []string
+	}{
+		"password from stdin": {
+			args:    []string{"-x", "home-server", "--auth-password", "-"},
+			wantErr: []string{"--auth-password -", "@path/to/file"},
+		},
+		"tailcat token from the environment": {
+			args:    []string{"--experimental-tailcat", "-"},
+			wantErr: []string{"--experimental-tailcat -", "@path/to/file"},
+		},
+		"auth key": {
+			args:    []string{"-x", "home-server", "--authkey", "tskey-auth-secret"},
+			wantErr: []string{"--authkey", "every user of the machine can read"},
+		},
+		"password on the command line": {
+			args:    []string{"-x", "home-server", "--auth-password", "secret"},
+			wantErr: []string{"--auth-password with the password itself", "@path/to/file"},
+		},
+		"log file outside the state directory": {
+			args:    []string{"-x", "home-server", "--state-dir", "state", "--log-file", "tailsocks.log"},
+			wantErr: []string{"--log-file must be inside --state-dir"},
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			args, logFile, err := serviceArgsFor(t, tc.args...)
+			for _, want := range tc.wantErr {
+				require.ErrorContains(t, err, want)
+			}
+			assert.Nil(t, args)
+			assert.Empty(t, logFile)
+		})
+	}
+}
+
+// setTestArgs sets the process arguments for the duration of the test
+func setTestArgs(t *testing.T, args ...string) {
+	t.Helper()
+
+	prevArgs := os.Args
+	t.Cleanup(func() { os.Args = prevArgs })
+
+	os.Args = args
+}
+
+// TestRunServiceCommandIgnoresNormalRuns verifies that anything that is not a service subcommand is left to the normal flow, untouched
+func TestRunServiceCommandIgnoresNormalRuns(t *testing.T) {
+	tests := map[string][]string{
+		"no arguments":                 {"tailsocks"},
+		"flags":                        {"tailsocks", "--exit-node", "home-server"},
+		"subcommand that is not first": {"tailsocks", "--exit-node", "home-server", installServiceCommand},
+	}
+
+	for name, args := range tests {
+		t.Run(name, func(t *testing.T) {
+			setTestArgs(t, args...)
+
+			handled, err := runServiceCommand()
+			require.NoError(t, err)
+			assert.False(t, handled)
+			assert.Equal(t, args, os.Args)
+		})
+	}
+}
+
+// TestRunServiceCommandDropsSubcommand verifies that the subcommand is taken out of the arguments before the command runs
+// uninstall-service is used because it checks its arguments before it touches anything, so this never reaches the service manager
+func TestRunServiceCommandDropsSubcommand(t *testing.T) {
+	setTestArgs(t, "tailsocks", uninstallServiceCommand, "unexpected")
+
+	handled, err := runServiceCommand()
+	require.Error(t, err)
+	assert.True(t, handled)
+	assert.Equal(t, []string{"tailsocks", "unexpected"}, os.Args)
+}
