@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -38,6 +39,9 @@ const (
 
 	// Go reports symbolic links as ModeSymlink, and junctions and other reparse points as ModeIrregular
 	linkModes = fs.ModeSymlink | fs.ModeIrregular
+
+	// File that tsnet keeps the state of the node in, which marks the state directory of an earlier run
+	tsnetStateFile = "tailscaled.state"
 )
 
 // installService installs tailsocks as a Windows service, which starts at boot, and starts it
@@ -217,8 +221,9 @@ func lockStateDir(dir string) error {
 }
 
 // checkStateDir refuses a state directory that install-service should not take over
-// Through a link the permissions would reach wherever it points
-// A state directory only ever holds files, so a folder inside it means that the path is most likely wrong, and that the whole tree under it would be locked
+// Through a link the permissions would reach wherever it points, so a link is refused anywhere in the tree
+// tsnet creates folders of its own next to its state, such as certs and profile-data, so the state directory of an earlier run can hold folders
+// Any other state directory only holds files, such as a password file, so a folder in it means that the path is most likely wrong, and that the whole tree under it would be locked
 func checkStateDir(dir string) error {
 	info, err := os.Lstat(dir)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -231,17 +236,36 @@ func checkStateDir(dir string) error {
 		return fmt.Errorf("the state directory '%s' is a link or a file: pass a folder", dir)
 	}
 
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return fmt.Errorf("failed to read the state directory '%s': %w", dir, err)
-	}
-	for _, entry := range entries {
-		if !entry.Type().IsRegular() {
-			return fmt.Errorf("the state directory '%s' holds '%s', which is a folder or a link: pass a folder that only holds files, such as a new one", dir, entry.Name())
+	state, err := os.Lstat(filepath.Join(dir, tsnetStateFile))
+	usedBefore := err == nil && state.Mode().IsRegular()
+
+	// The first entry that makes the folder unfit is reported as it is, rather than as a failure to walk the folder
+	var refusal error
+	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
 		}
+		if path == dir {
+			return nil
+		}
+
+		name := strings.TrimPrefix(path, dir+string(filepath.Separator))
+		switch {
+		case d.Type()&linkModes != 0:
+			refusal = fmt.Errorf("the state directory '%s' holds '%s', which is a link: remove the link, since setting its permissions would change wherever it points", dir, name)
+		case d.IsDir() && !usedBefore:
+			refusal = fmt.Errorf("the state directory '%s' holds the folder '%s', but no %s: pass a new folder, or the state directory of an earlier run", dir, name, tsnetStateFile)
+		default:
+			return nil
+		}
+
+		return filepath.SkipAll
+	})
+	if err != nil {
+		return fmt.Errorf("failed to check the state directory '%s': %w", dir, err)
 	}
 
-	return nil
+	return refusal
 }
 
 // configureRecovery makes the service manager restart the service every time it fails, waiting longer after each failure
