@@ -52,7 +52,7 @@ func main() {
 
 	err = run(signals.SignalContext(context.Background()), opts)
 	if err != nil {
-		kitslog.FatalError(slog.Default(), "tailsocks stopped unexpectedly", err)
+		kitslog.FatalError(slog.Default(), "tailsocks stopped with an error", err)
 	}
 }
 
@@ -77,18 +77,19 @@ func parseOptions() *Options {
 }
 
 // run brings up the tunnel and the proxies, and serves until ctx is canceled
-// It returns an error when the proxy stops serving on its own, so that whatever supervises the process restarts it
+// It returns an error when the proxy fails to start, or stops serving on its own, so that whatever supervises the process restarts it
+// It never exits the process itself, which would keep the Windows service from reporting how it stopped
 func run(ctx context.Context, opts *Options) error {
 	// Parse TCP port-forwarding rules early so invalid input fails before we bring up the tunnel
 	forwards, err := ParsePortForwards(opts.TCPForwards)
 	if err != nil {
-		kitslog.FatalError(slog.Default(), "invalid --tcp port forward", err)
+		return fmt.Errorf("invalid --tcp port forward: %w", err)
 	}
 
 	// Likewise, resolve the shared proxy credentials early so a bad --auth-password (e.g. an unreadable file) fails fast
 	proxyUser, proxyPassword, err := resolveProxyAuth(opts)
 	if err != nil {
-		kitslog.FatalError(slog.Default(), "invalid --auth-password", err)
+		return fmt.Errorf("invalid --auth-password: %w", err)
 	}
 
 	// Bring up the backend that carries every outbound connection
@@ -104,78 +105,80 @@ func run(ctx context.Context, opts *Options) error {
 			return nil //nolint:nilerr
 		}
 
-		kitslog.FatalError(slog.Default(), "failed to start the tunnel", err)
+		return fmt.Errorf("failed to start the tunnel: %w", err)
 	}
 
 	tunnel := b.dial
 	resolver := b.resolver
 
+	// Whatever was started is stopped on the way out, which includes a failure to start what comes after it
+	var (
+		socksListener    net.Listener
+		socksDone        <-chan struct{}
+		httpServer       *http.Server
+		forwardListeners []net.Listener
+	)
+	//nolint:contextcheck // stopHTTPProxy uses a context of its own, as explained below
+	defer func() {
+		slog.Info("Shutting down...")
+		if socksListener != nil {
+			_ = socksListener.Close()
+		}
+		if httpServer != nil {
+			// The shutdown needs a context of its own, since ctx is canceled when the process is told to stop
+			stopHTTPProxy(httpServer)
+		}
+		for _, fl := range forwardListeners {
+			_ = fl.Close()
+		}
+		b.close()
+	}()
+
 	// Start the SOCKS5 proxy, unless it's disabled
 	// ParseFlags guarantees at least one of the two proxies is enabled
-	var (
-		socksListener net.Listener
-		socksDone     <-chan struct{}
-	)
 	if opts.SocksAddr != "" {
 		warnIfNonLoopbackAddr("SOCKS5 proxy", opts.SocksAddr, proxyPassword != "")
 
 		socksListener, socksDone, err = startSocksProxy(ctx, tunnel, resolver, opts.SocksAddr, proxyUser, proxyPassword)
 		if err != nil {
-			kitslog.FatalError(slog.Default(), "failed to start SOCKS5 proxy", err)
+			return fmt.Errorf("failed to start SOCKS5 proxy: %w", err)
 		}
 		slog.Info("SOCKS5 proxy listening", "addr", "socks5://"+socksListener.Addr().String(), "authenticated", proxyPassword != "")
 	}
 
 	// Start the HTTP proxy, if enabled
-	var httpServer *http.Server
 	if opts.HTTPAddr != "" {
 		warnIfNonLoopbackAddr("HTTP proxy", opts.HTTPAddr, proxyPassword != "")
 
 		var httpAddr net.Addr
 		httpServer, httpAddr, err = startHTTPProxy(ctx, tunnel, opts.HTTPAddr, proxyUser, proxyPassword)
 		if err != nil {
-			kitslog.FatalError(slog.Default(), "failed to start HTTP proxy", err)
+			return fmt.Errorf("failed to start HTTP proxy: %w", err)
 		}
 		slog.Info("HTTP proxy listening", "addr", "http://"+httpAddr.String(), "authenticated", proxyPassword != "")
 	}
 
 	// Start TCP port forwarders, if any
 	// Each dials its target through the active tunnel so traffic is routed via the exit node
-	forwardListeners := make([]net.Listener, len(forwards))
-	for i, pf := range forwards {
+	for _, pf := range forwards {
 		fl, ferr := startPortForward(ctx, tunnel, pf)
 		if ferr != nil {
-			kitslog.FatalError(slog.Default(), "failed to start TCP port forward", ferr)
+			return fmt.Errorf("failed to start TCP port forward: %w", ferr)
 		}
 
-		forwardListeners[i] = fl
+		forwardListeners = append(forwardListeners, fl)
 		slog.Info("TCP port forward listening", "listen", pf.Listen, "target", pf.Target)
 	}
 
 	// Wait until either the context is canceled, or the SOCKS5 server has stopped serving
 	// When the SOCKS5 proxy is disabled socksDone is nil, and receiving from a nil channel blocks forever, so the context becomes the only way out
-	var runErr error
 	select {
 	case <-ctx.Done():
+		return nil
 	case <-socksDone:
-		// The listener is only closed below, so the server stopping now means it failed
-		runErr = errors.New("the SOCKS5 server stopped")
+		// The listener is only closed on the way out, so the server stopping now means it failed
+		return errors.New("the SOCKS5 server stopped")
 	}
-
-	slog.Info("Shutting down...")
-	if socksListener != nil {
-		_ = socksListener.Close()
-	}
-	if httpServer != nil {
-		// The shutdown needs a context of its own, since ctx is canceled when the process is told to stop
-		stopHTTPProxy(httpServer) //nolint:contextcheck
-	}
-	for _, fl := range forwardListeners {
-		_ = fl.Close()
-	}
-	b.close()
-
-	return runErr
 }
 
 // backend is what a mode provides to the rest of the process: a dialer that reaches the outside world, the resolver that feeds it names, and a way to shut it down
@@ -191,6 +194,7 @@ func setupTailnet(ctx context.Context, opts *Options) (*backend, error) {
 	var (
 		authKey   string
 		ephemeral bool
+		err       error
 	)
 
 	// If --oauth2 flag is set, use OAuth2 credentials
@@ -198,7 +202,10 @@ func setupTailnet(ctx context.Context, opts *Options) (*backend, error) {
 		// Default is ephemeral
 		ephemeral = determineEphemeralFlag(opts, true)
 
-		authKey = getOAuth2AuthKey(ctx, ephemeral)
+		authKey, err = getOAuth2AuthKey(ctx, ephemeral)
+		if err != nil {
+			return nil, err
+		}
 	} else {
 		// Otherwise, use the standard auth key flow
 		// The auth key from CLI and env can be empty, in which case tsnet will either use the existing credentials (if the node is already registered) or prompt for interactive authentication
@@ -221,7 +228,7 @@ func setupTailnet(ctx context.Context, opts *Options) (*backend, error) {
 	}
 
 	// Start tsnet by calling Up
-	_, err := s.Up(ctx)
+	_, err = s.Up(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to start tsnet: %w", err)
 	}
@@ -277,16 +284,13 @@ func setupTailnet(ctx context.Context, opts *Options) (*backend, error) {
 }
 
 // getOAuth2AuthKey retrieves the OAuth2 auth key
-// It panics in case of error
-func getOAuth2AuthKey(ctx context.Context, ephemeral bool) (authKey string) {
-	var err error
-
+func getOAuth2AuthKey(ctx context.Context, ephemeral bool) (authKey string, err error) {
 	// In CI/federated workflows, an access token can be provided directly.
 	oauthAccessToken := strings.TrimSpace(os.Getenv("TS_OAUTH_ACCESS_TOKEN"))
 	if oauthAccessToken != "" {
 		oauthTag := strings.TrimSpace(os.Getenv("TS_OAUTH_TAG"))
 		if oauthTag == "" {
-			kitslog.FatalError(slog.Default(), "missing TS_OAUTH_TAG for OAuth2 access token authentication", errors.New("TS_OAUTH_TAG is required when TS_OAUTH_ACCESS_TOKEN is set"))
+			return "", errors.New("missing TS_OAUTH_TAG for OAuth2 access token authentication: TS_OAUTH_TAG is required when TS_OAUTH_ACCESS_TOKEN is set")
 		}
 
 		creds := &OAuth2Credentials{
@@ -295,7 +299,7 @@ func getOAuth2AuthKey(ctx context.Context, ephemeral bool) (authKey string) {
 
 		authKey, err = creds.createAuthKey(ctx, oauthAccessToken, ephemeral)
 		if err != nil {
-			kitslog.FatalError(slog.Default(), "failed to create Tailscale auth key from OAuth2 access token", err)
+			return "", fmt.Errorf("failed to create Tailscale auth key from OAuth2 access token: %w", err)
 		}
 
 		slog.Info("Using OAuth2 access token from environment", "ephemeral", ephemeral)
@@ -303,23 +307,23 @@ func getOAuth2AuthKey(ctx context.Context, ephemeral bool) (authKey string) {
 		// Load credentials from file
 		credPath, err := getCredentialsPath()
 		if err != nil {
-			kitslog.FatalError(slog.Default(), "failed to determine OAuth2 credentials path", err)
+			return "", fmt.Errorf("failed to determine OAuth2 credentials path: %w", err)
 		}
 
 		creds, err := loadOAuth2Credentials(credPath)
 		if err != nil {
-			kitslog.FatalError(slog.Default(), "failed to load OAuth2 credentials", err)
+			return "", fmt.Errorf("failed to load OAuth2 credentials: %w", err)
 		}
 
 		authKey, err = creds.GetAuthToken(ctx, ephemeral)
 		if err != nil {
-			kitslog.FatalError(slog.Default(), "failed to get Tailscale auth key using OAuth2", err)
+			return "", fmt.Errorf("failed to get Tailscale auth key using OAuth2: %w", err)
 		}
 
 		slog.Info("Using OAuth2 credentials", "path", credPath, "ephemeral", ephemeral)
 	}
 
-	return authKey
+	return authKey, nil
 }
 
 // setLogger sets up the default logger

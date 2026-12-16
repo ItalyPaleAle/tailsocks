@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
@@ -42,6 +43,10 @@ const (
 
 	// File that tsnet keeps the state of the node in, which marks the state directory of an earlier run
 	tsnetStateFile = "tailscaled.state"
+
+	// Permissions of the state directory: it belongs to the Administrators group, and only SYSTEM and the administrators can open it or what is in it
+	// The DACL is protected, so it does not inherit anything from C:\ProgramData
+	stateDirSDDL = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
 )
 
 // installService installs tailsocks as a Windows service, which starts at boot, and starts it
@@ -57,11 +62,6 @@ func installService() error {
 	// Fail now on what the service would only reject when it starts, and then keep being restarted
 	// This comes before the service manager is contacted, so that a bad flag is also reported from a terminal that is not elevated
 	_, err = ParsePortForwards(opts.TCPForwards)
-	if err != nil {
-		return err
-	}
-
-	_, _, err = resolveProxyAuth(opts)
 	if err != nil {
 		return err
 	}
@@ -86,6 +86,11 @@ func installService() error {
 		return fmt.Errorf("move %s into a folder under %s first: the service runs it as LocalSystem, so it must be somewhere only administrators can change", exePath, programFiles)
 	}
 
+	err = checkStateDirLocation(stateDir)
+	if err != nil {
+		return err
+	}
+
 	m, err := connectServiceManager()
 	if err != nil {
 		return err
@@ -108,6 +113,16 @@ func installService() error {
 	err = lockStateDir(stateDir)
 	if err != nil {
 		return err
+	}
+
+	// The files the service reads when it starts are inside the state directory, which may only exist from this point on, so they are checked last
+	// When one is missing, the state directory stays, so that the file can be written there before running install-service again
+	_, _, err = resolveProxyAuth(opts)
+	if err == nil && strings.HasPrefix(opts.Tailcat, "@") {
+		_, err = readTailcatTokenFile(strings.TrimPrefix(opts.Tailcat, "@"))
+	}
+	if err != nil {
+		return fmt.Errorf("%w (the state directory '%s' exists now, and only administrators can write to it: put the file there from this terminal, then run install-service again)", err, stateDir)
 	}
 
 	// Without a service account the service runs as LocalSystem
@@ -146,22 +161,34 @@ func installService() error {
 	return nil
 }
 
-// lockStateDir hands the state directory, and what is already in it, to the administrators, and limits access to them and to SYSTEM, which the service runs as
-// A directory under C:\ProgramData lets every local user read it, and this one holds the keys of the node
-// The owner changes too, because the owner of a file can always give itself access to it again
+// checkStateDirLocation refuses a state directory that is not right inside C:\ProgramData
+// The service runs as LocalSystem, so whoever can rename a folder on the way to the state directory can put a link in its place, and have the service write through it
+// Users can create folders in C:\ProgramData, but they cannot rename C:\ProgramData, nor a folder that the administrators created in it
+func checkStateDirLocation(stateDir string) error {
+	programData, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, 0)
+	if err != nil {
+		return fmt.Errorf("failed to find the ProgramData folder: %w", err)
+	}
+
+	if !strings.EqualFold(filepath.Dir(stateDir), filepath.Clean(programData)) {
+		return fmt.Errorf("pass a --state-dir right inside %s, such as %s: the service runs as LocalSystem, so other users must not be able to rename any folder on the way to its state", programData, filepath.Join(programData, serviceName))
+	}
+
+	return nil
+}
+
+// lockStateDir makes sure that the state directory, which holds the keys of the node, belongs to the administrators, and that only they and SYSTEM, which the service runs as, can open it
+// A missing directory is created with those permissions in place, so that nobody else ever gets to open it
+// An existing one is only used when it is locked like that already, by an earlier install
+// Locking a folder that someone else could open would not shut them out, since a handle they opened keeps the access it was granted
+// Every change goes through a handle that does not follow links, so that nothing can be swapped in between a check and a change
 func lockStateDir(dir string) error {
 	err := checkStateDir(dir)
 	if err != nil {
 		return err
 	}
 
-	err = os.MkdirAll(dir, 0o700)
-	if err != nil {
-		return fmt.Errorf("failed to create the state directory '%s': %w", dir, err)
-	}
-
-	// The directory belongs to the Administrators group, and its DACL is protected, so it does not inherit anything from the parent folder
-	sd, err := windows.SecurityDescriptorFromString("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+	sd, err := windows.SecurityDescriptorFromString(stateDirSDDL)
 	if err != nil {
 		return fmt.Errorf("failed to build the permissions of the state directory: %w", err)
 	}
@@ -176,12 +203,40 @@ func lockStateDir(dir string) error {
 		return fmt.Errorf("failed to build the permissions of the state directory: %w", err)
 	}
 
-	err = windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, owner, nil, dacl, nil)
+	name, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return fmt.Errorf("invalid state directory '%s': %w", dir, err)
+	}
+
+	// A directory that exists already is not created again, and the checks below decide whether it can be used
+	sa := windows.SecurityAttributes{SecurityDescriptor: sd}
+	sa.Length = uint32(unsafe.Sizeof(sa))
+
+	err = windows.CreateDirectory(name, &sa)
+	if err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+		return fmt.Errorf("failed to create the state directory '%s': %w", dir, err)
+	}
+
+	// The handle stays open until the files inside are done too
+	// It lists the directory without sharing delete access, which keeps the directory from being renamed in the meantime
+	root, err := openNoFollow(dir, windows.FILE_LIST_DIRECTORY)
+	if err != nil {
+		return fmt.Errorf("the state directory '%s': %w", dir, err)
+	}
+	defer func() { _ = windows.CloseHandle(root) }()
+
+	err = checkOnlyAdmins(root)
+	if err != nil {
+		return fmt.Errorf("the state directory '%s' exists, but %w, so the service cannot trust it: remove it, or pass a folder that does not exist yet", dir, err)
+	}
+
+	// Setting the permissions again puts them back exactly as they should be, for the files inside to inherit
+	err = windows.SetSecurityInfo(root, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, owner, nil, dacl, nil)
 	if err != nil {
 		return fmt.Errorf("failed to restrict the permissions of the state directory '%s': %w", dir, err)
 	}
 
-	// The files of an earlier run lose any permission of their own, and keep only what they inherit from the directory
+	// Files that an administrator put in the directory lose any permission of their own, and keep only what they inherit from it
 	// The DACL is empty rather than missing, since a missing DACL would let everyone in
 	childSD, err := windows.SecurityDescriptorFromString("D:")
 	if err != nil {
@@ -193,7 +248,7 @@ func lockStateDir(dir string) error {
 		return fmt.Errorf("failed to build the permissions of the state directory: %w", err)
 	}
 
-	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -201,12 +256,14 @@ func lockStateDir(dir string) error {
 			return nil
 		}
 
-		// A link that showed up after checkStateDir is refused, since setting its permissions would change wherever it points
-		if d.Type()&linkModes != 0 {
-			return fmt.Errorf("'%s' is a link", path)
+		// Only the administrators can change what is in the directory by now, so this handle does not need to keep anything from being renamed
+		h, err := openNoFollow(path, 0)
+		if err != nil {
+			return fmt.Errorf("'%s': %w", path, err)
 		}
+		defer func() { _ = windows.CloseHandle(h) }()
 
-		err = windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.UNPROTECTED_DACL_SECURITY_INFORMATION, owner, nil, childDACL, nil)
+		err = windows.SetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.UNPROTECTED_DACL_SECURITY_INFORMATION, owner, nil, childDACL, nil)
 		if err != nil {
 			return fmt.Errorf("'%s': %w", path, err)
 		}
@@ -220,10 +277,107 @@ func lockStateDir(dir string) error {
 	return nil
 }
 
-// checkStateDir refuses a state directory that install-service should not take over
-// Through a link the permissions would reach wherever it points, so a link is refused anywhere in the tree
-// tsnet creates folders of its own next to its state, such as certs and profile-data, so the state directory of an earlier run can hold folders
-// Any other state directory only holds files, such as a password file, so a folder in it means that the path is most likely wrong, and that the whole tree under it would be locked
+// openNoFollow opens path itself, rather than what it leads to when it is a link, with the access asked for and the access to change its owner and permissions
+// It returns an error for a link or any other reparse point, since the service would follow it
+// The handle does not share delete access, which keeps path from being renamed while the handle is open, as long as access includes reading its data or listing it
+func openNoFollow(path string, access uint32) (windows.Handle, error) {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return windows.InvalidHandle, fmt.Errorf("invalid path: %w", err)
+	}
+
+	h, err := windows.CreateFile(name, access|windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL|windows.WRITE_DAC|windows.WRITE_OWNER, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return windows.InvalidHandle, fmt.Errorf("failed to open it: %w", err)
+	}
+
+	var info windows.ByHandleFileInformation
+	err = windows.GetFileInformationByHandle(h, &info)
+	if err == nil && info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		err = errors.New("it is a link")
+	}
+	if err != nil {
+		_ = windows.CloseHandle(h)
+		return windows.InvalidHandle, err
+	}
+
+	return h, nil
+}
+
+// checkOnlyAdmins returns an error unless what h refers to belongs to the administrators or to SYSTEM, and lets nobody else in
+func checkOnlyAdmins(h windows.Handle) error {
+	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return fmt.Errorf("its permissions cannot be read (%w)", err)
+	}
+
+	owner, _, err := sd.Owner()
+	if err != nil {
+		return fmt.Errorf("its owner cannot be read (%w)", err)
+	}
+	if !isAdminSID(owner) {
+		return fmt.Errorf("it belongs to %s", accountName(owner))
+	}
+
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return fmt.Errorf("its permissions cannot be read (%w)", err)
+	}
+
+	// A null DACL is one that lets everyone in
+	if dacl == nil {
+		return errors.New("it lets everyone in")
+	}
+
+	for i := range dacl.AceCount {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		err = windows.GetAce(dacl, uint32(i), &ace)
+		if err != nil {
+			return fmt.Errorf("its permissions cannot be read (%w)", err)
+		}
+
+		switch ace.Header.AceType {
+		case windows.ACCESS_ALLOWED_ACE_TYPE:
+		case windows.ACCESS_DENIED_ACE_TYPE:
+			// An ACE that denies access only takes it away
+			continue
+		default:
+			return errors.New("its permissions include a kind of entry that install-service does not check")
+		}
+
+		// The account of an ACE that allows access starts where the SidStart field is
+		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart)) // #nosec G103 -- this is how the layout of an ACE is read, the SID is not a fixed-size field
+		if !isAdminSID(sid) {
+			return fmt.Errorf("it lets %s in", accountName(sid))
+		}
+	}
+
+	return nil
+}
+
+// isAdminSID reports whether sid is SYSTEM or the Administrators group
+func isAdminSID(sid *windows.SID) bool {
+	return sid.IsWellKnown(windows.WinLocalSystemSid) || sid.IsWellKnown(windows.WinBuiltinAdministratorsSid)
+}
+
+// accountName returns the name of the account that sid stands for, or the SID itself when the name cannot be looked up
+func accountName(sid *windows.SID) string {
+	account, domain, _, err := sid.LookupAccount("")
+	switch {
+	case err != nil:
+		return sid.String()
+	case domain == "":
+		// Accounts such as CREATOR OWNER have no domain
+		return account
+	default:
+		return domain + `\` + account
+	}
+}
+
+// checkStateDir refuses a state directory that install-service should not use, before anything is changed
+// A link is refused anywhere in the tree, since the service would follow it
+// tsnet creates folders of its own next to its state, such as certs and profile-data, so the state directory of an earlier install can hold folders
+// Any other state directory only holds files, such as a password file, so a folder in it means that the path is most likely wrong
 func checkStateDir(dir string) error {
 	info, err := os.Lstat(dir)
 	if errors.Is(err, fs.ErrNotExist) {

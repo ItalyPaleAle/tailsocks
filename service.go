@@ -64,6 +64,17 @@ func serviceArgs(userArgs []string, opts *Options) (args []string, logFile strin
 		return nil, "", errors.New("--auth-password with the password itself would be saved in the configuration of the service, which every user of the machine can read: put it in a file inside --state-dir and use '@path/to/file' instead")
 	}
 
+	// The service does not run as this user, so it gets neither the environment of this terminal nor this home folder
+	// Without these refusals the service would ignore the auth key and wait for a login, or keep failing to find the OAuth2 credentials
+	if opts.OAuth2 {
+		return nil, "", errors.New("--oauth2 reads its credentials from the home folder of the user or from environment variables, which the service does not get: leave it out, and log in with the URL the service writes to its log file")
+	}
+	for _, name := range []string{"TS_AUTHKEY", "TS_AUTH_KEY"} {
+		if strings.TrimSpace(os.Getenv(name)) != "" {
+			return nil, "", fmt.Errorf("%s is set, but the service does not get the environment of this terminal, so it would not use it: clear it, and log in with the URL the service writes to its log file", name)
+		}
+	}
+
 	stateDir, err := filepath.Abs(opts.StateDir)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to resolve --state-dir: %w", err)
@@ -97,9 +108,9 @@ func serviceArgs(userArgs []string, opts *Options) (args []string, logFile strin
 			continue
 		}
 
-		path, err = filepath.Abs(path)
+		path, err = servicePath(stateDir, ref.flag, path)
 		if err != nil {
-			return nil, "", fmt.Errorf("failed to resolve --%s: %w", ref.flag, err)
+			return nil, "", err
 		}
 
 		args = append(args, "--"+ref.flag+"=@"+path)
@@ -108,15 +119,30 @@ func serviceArgs(userArgs []string, opts *Options) (args []string, logFile strin
 	// The tailcat key is a path as well, unless it is the keyword that asks for a throwaway key
 	keyPath := strings.TrimSpace(opts.TailcatKey)
 	if keyPath != "" && keyPath != "new" {
-		keyPath, err = filepath.Abs(keyPath)
+		keyPath, err = servicePath(stateDir, "tailcat-key", keyPath)
 		if err != nil {
-			return nil, "", fmt.Errorf("failed to resolve --tailcat-key: %w", err)
+			return nil, "", err
 		}
 
 		args = append(args, "--tailcat-key="+keyPath)
 	}
 
 	return args, logFile, nil
+}
+
+// servicePath returns the absolute path of a file the service reads or writes, which has to be inside the state directory
+// The service runs as LocalSystem, so a file that other users can change would let them choose its password, its token or its key
+func servicePath(stateDir string, flag string, path string) (string, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve --%s: %w", flag, err)
+	}
+
+	if !isInside(stateDir, path) {
+		return "", fmt.Errorf("--%s must be inside --state-dir, the only folder install-service restricts to administrators, so that nobody else can read or change the file", flag)
+	}
+
+	return path, nil
 }
 
 // isInside reports whether path is somewhere below dir

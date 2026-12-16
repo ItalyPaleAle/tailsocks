@@ -62,7 +62,56 @@ func createJunction(t *testing.T, link string, target string) {
 	require.NoError(t, err, string(out))
 }
 
-// TestLockStateDir verifies that the state directory and the files already in it end up owned by the administrators, with access only for them and SYSTEM
+// TestCheckStateDirLocation verifies that the state directory has to be right inside C:\ProgramData, whatever the case of the path
+func TestCheckStateDirLocation(t *testing.T) {
+	programData, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, 0)
+	require.NoError(t, err)
+
+	require.NoError(t, checkStateDirLocation(filepath.Join(programData, "tailsocks")))
+	require.NoError(t, checkStateDirLocation(strings.ToUpper(filepath.Join(programData, "tailsocks"))))
+
+	for _, dir := range []string{programData, filepath.Join(programData, "tailsocks", "state"), t.TempDir()} {
+		require.ErrorContains(t, checkStateDirLocation(dir), "right inside", dir)
+	}
+}
+
+// TestOpenNoFollow verifies that a junction is refused rather than followed, and that an open directory cannot be renamed
+// Renaming it would let something else take its place between a check and a change
+func TestOpenNoFollow(t *testing.T) {
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "state")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+
+	junction := filepath.Join(parent, "junction")
+	createJunction(t, junction, dir)
+
+	_, err := openNoFollow(junction, windows.FILE_LIST_DIRECTORY)
+	require.ErrorContains(t, err, "it is a link")
+
+	h, err := openNoFollow(dir, windows.FILE_LIST_DIRECTORY)
+	require.NoError(t, err)
+
+	moved := filepath.Join(parent, "moved")
+	require.Error(t, os.Rename(dir, moved))
+
+	require.NoError(t, windows.CloseHandle(h))
+	require.NoError(t, os.Rename(dir, moved))
+}
+
+// TestLockStateDirRefusesUnlocked verifies that a state directory that exists, but that install-service did not create, is refused and left as it was
+// Others may still hold a handle to it, and a handle keeps the access it was opened with after the permissions change
+func TestLockStateDirRefusesUnlocked(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, tsnetStateFile), nil, 0o600))
+
+	before := securityOf(t, dir)
+
+	require.ErrorContains(t, lockStateDir(dir), "exists, but")
+	assert.Equal(t, before, securityOf(t, dir))
+}
+
+// TestLockStateDir verifies that a missing state directory is created owned by the administrators, with access only for them and SYSTEM
+// It also verifies that installing again keeps the directory, and resets what an administrator put in it in the meantime
 // Only an elevated process can make the Administrators group the owner, so the test is skipped in any other
 func TestLockStateDir(t *testing.T) {
 	if !windows.GetCurrentProcessToken().IsElevated() {
@@ -70,7 +119,10 @@ func TestLockStateDir(t *testing.T) {
 	}
 
 	dir := filepath.Join(t.TempDir(), "state")
-	require.NoError(t, os.Mkdir(dir, 0o700))
+	require.NoError(t, lockStateDir(dir))
+
+	// The directory has a protected DACL of its own from the moment it exists
+	assert.Contains(t, assertLocked(t, dir, false), "D:P")
 
 	stateFile := filepath.Join(dir, tsnetStateFile)
 	require.NoError(t, os.WriteFile(stateFile, nil, 0o600))
@@ -82,7 +134,7 @@ func TestLockStateDir(t *testing.T) {
 	certFile := filepath.Join(certsDir, "node.crt")
 	require.NoError(t, os.WriteFile(certFile, nil, 0o600))
 
-	// Everything starts out like what another user left behind: owned by that user, with an explicit grant for every user
+	// What was added starts out owned by the administrator who added it, with an explicit grant for every user
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	require.NoError(t, err)
 
@@ -92,24 +144,33 @@ func TestLockStateDir(t *testing.T) {
 	dacl, _, err := sd.DACL()
 	require.NoError(t, err)
 
-	for _, path := range []string{dir, stateFile, certsDir, certFile} {
+	for _, path := range []string{stateFile, certsDir, certFile} {
 		err = windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION, user.User.Sid, nil, dacl, nil)
 		require.NoError(t, err)
 
-		// Before the lock they all fail the checks below, so passing them afterwards is the doing of lockStateDir
-		before, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
-		require.NoError(t, err)
-		require.NotContains(t, before.String(), "O:BA")
-		require.Contains(t, before.String(), ";;;BU)")
+		// Before the second install they all fail the checks below, so passing them afterwards is the doing of lockStateDir
+		before := securityOf(t, path)
+		require.NotContains(t, before, "O:BA")
+		require.Contains(t, before, ";;;BU)")
 	}
 
 	require.NoError(t, lockStateDir(dir))
 
-	// The directory has a protected DACL of its own, while everything inside it only inherits
+	// The directory keeps its protected DACL, while everything inside it only inherits
 	assert.Contains(t, assertLocked(t, dir, false), "D:P")
 	assertLocked(t, stateFile, true)
 	assertLocked(t, certsDir, true)
 	assertLocked(t, certFile, true)
+}
+
+// securityOf returns the owner and the DACL of path as an SDDL string
+func securityOf(t *testing.T, path string) string {
+	t.Helper()
+
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	require.NoError(t, err)
+
+	return sd.String()
 }
 
 // sddlACE matches each ACE of an SDDL string, such as "(A;OICI;FA;;;SY)"

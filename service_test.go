@@ -10,8 +10,11 @@ import (
 )
 
 // serviceArgsFor parses args the way a normal run of tailsocks would, then builds the arguments of the service from them
+// An auth key in the environment of the test would be refused, so it is cleared
 func serviceArgsFor(t *testing.T, args ...string) ([]string, string, error) {
 	t.Helper()
+
+	clearAuthKeyEnv(t)
 
 	opts, err := parseArgs(t, args...)
 	require.NoError(t, err)
@@ -57,16 +60,18 @@ func TestServiceArgsRelativePaths(t *testing.T) {
 
 	logFile := filepath.Join("state", "logs", "service.log")
 
-	args, gotLogFile, err := serviceArgsFor(t, "-x", "home-server", "-s", "state", "--log-file", logFile, "--auth-password", "@password.txt")
+	passwordFile := "@" + filepath.Join("state", "password.txt")
+
+	args, gotLogFile, err := serviceArgsFor(t, "-x", "home-server", "-s", "state", "--log-file", logFile, "--auth-password", passwordFile)
 	require.NoError(t, err)
 
 	wantLogFile := filepath.Join(dir, "state", "logs", "service.log")
 
 	assert.Equal(t, []string{
-		"-x", "home-server", "-s", "state", "--log-file", logFile, "--auth-password", "@password.txt",
+		"-x", "home-server", "-s", "state", "--log-file", logFile, "--auth-password", passwordFile,
 		"--state-dir=" + filepath.Join(dir, "state"),
 		"--log-file=" + wantLogFile,
-		"--auth-password=@" + filepath.Join(dir, "password.txt"),
+		"--auth-password=@" + filepath.Join(dir, "state", "password.txt"),
 	}, args)
 	assert.Equal(t, wantLogFile, gotLogFile)
 }
@@ -76,15 +81,18 @@ func TestServiceArgsTailcatPaths(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 
-	args, _, err := serviceArgsFor(t, "--experimental-tailcat", "@token.txt", "--tailcat-key", "key.json")
+	tokenFile := "@" + filepath.Join("tsnet-state", "token.txt")
+	keyFile := filepath.Join("tsnet-state", "key.json")
+
+	args, _, err := serviceArgsFor(t, "--experimental-tailcat", tokenFile, "--tailcat-key", keyFile)
 	require.NoError(t, err)
 
 	assert.Equal(t, []string{
-		"--experimental-tailcat", "@token.txt", "--tailcat-key", "key.json",
+		"--experimental-tailcat", tokenFile, "--tailcat-key", keyFile,
 		"--state-dir=" + filepath.Join(dir, "tsnet-state"),
 		"--log-file=" + filepath.Join(dir, "tsnet-state", "tailsocks.log"),
-		"--experimental-tailcat=@" + filepath.Join(dir, "token.txt"),
-		"--tailcat-key=" + filepath.Join(dir, "key.json"),
+		"--experimental-tailcat=@" + filepath.Join(dir, "tsnet-state", "token.txt"),
+		"--tailcat-key=" + filepath.Join(dir, "tsnet-state", "key.json"),
 	}, args)
 }
 
@@ -103,7 +111,7 @@ func TestServiceArgsTailcatThrowawayKey(t *testing.T) {
 	}, args)
 }
 
-// TestServiceArgsRejects verifies what install-service refuses: values a service cannot get when it starts, secrets that would be saved in its configuration, and a log outside the state directory
+// TestServiceArgsRejects verifies what install-service refuses: values a service cannot get when it starts, secrets that would be saved in its configuration, and files outside the state directory
 func TestServiceArgsRejects(t *testing.T) {
 	tests := map[string]struct {
 		args    []string
@@ -129,6 +137,22 @@ func TestServiceArgsRejects(t *testing.T) {
 			args:    []string{"-x", "home-server", "--state-dir", "state", "--log-file", "tailsocks.log"},
 			wantErr: []string{"--log-file must be inside --state-dir"},
 		},
+		"password file outside the state directory": {
+			args:    []string{"-x", "home-server", "--state-dir", "state", "--auth-password", "@password.txt"},
+			wantErr: []string{"--auth-password must be inside --state-dir"},
+		},
+		"tailcat token file outside the state directory": {
+			args:    []string{"--state-dir", "state", "--experimental-tailcat", "@token.txt"},
+			wantErr: []string{"--experimental-tailcat must be inside --state-dir"},
+		},
+		"tailcat key outside the state directory": {
+			args:    []string{"--state-dir", "state", "--experimental-tailcat", "tcsometoken", "--tailcat-key", "key.json"},
+			wantErr: []string{"--tailcat-key must be inside --state-dir"},
+		},
+		"oauth2": {
+			args:    []string{"-x", "home-server", "--oauth2"},
+			wantErr: []string{"--oauth2", "which the service does not get"},
+		},
 	}
 
 	for name, tc := range tests {
@@ -141,6 +165,32 @@ func TestServiceArgsRejects(t *testing.T) {
 			assert.Empty(t, logFile)
 		})
 	}
+}
+
+// TestServiceArgsRejectsAuthKeyEnv verifies that an auth key in the environment is refused, since the service would not get it, and would wait for a login instead
+func TestServiceArgsRejectsAuthKeyEnv(t *testing.T) {
+	for _, name := range []string{"TS_AUTHKEY", "TS_AUTH_KEY"} {
+		t.Run(name, func(t *testing.T) {
+			opts, err := parseArgs(t, "-x", "home-server")
+			require.NoError(t, err)
+
+			clearAuthKeyEnv(t)
+			t.Setenv(name, "tskey-auth-secret")
+
+			args, logFile, err := serviceArgs([]string{"-x", "home-server"}, opts)
+			require.ErrorContains(t, err, name+" is set")
+			assert.Nil(t, args)
+			assert.Empty(t, logFile)
+		})
+	}
+}
+
+// clearAuthKeyEnv empties the environment variables that hold an auth key, for the duration of the test
+func clearAuthKeyEnv(t *testing.T) {
+	t.Helper()
+
+	t.Setenv("TS_AUTHKEY", "")
+	t.Setenv("TS_AUTH_KEY", "")
 }
 
 // setTestArgs sets the process arguments for the duration of the test
