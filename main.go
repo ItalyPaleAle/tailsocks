@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/armon/go-socks5"
 	"github.com/italypaleale/go-kit/signals"
@@ -16,8 +17,8 @@ import (
 	"github.com/lmittmann/tint"
 	isatty "github.com/mattn/go-isatty"
 	"github.com/spf13/pflag"
-	"tailscale.com/client/local"
 	"tailscale.com/ipn"
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tsnet"
 
 	"github.com/italypaleale/tailsocks/buildinfo"
@@ -320,7 +321,22 @@ func warnIfNonLoopbackAddr(kind string, addr string, authenticated bool) {
 	}
 }
 
-func setExitNodePrefs(ctx context.Context, lc *local.Client, exitNodeSel string, allowLAN bool) error {
+// exitNodeClient is the part of *local.Client that setExitNodePrefs uses, so tests can stand in for the Tailscale daemon
+type exitNodeClient interface {
+	GetPrefs(ctx context.Context) (*ipn.Prefs, error)
+	Status(ctx context.Context) (*ipnstate.Status, error)
+	EditPrefs(ctx context.Context, mp *ipn.MaskedPrefs) (*ipn.Prefs, error)
+}
+
+// Variables rather than constants so tests can shorten them
+var (
+	// How often to poll the Tailscale status while waiting for the exit node to resolve
+	exitNodePollInterval = 500 * time.Millisecond
+	// How long to wait for the tailnet peer list before giving up on resolving the exit node
+	exitNodePollTimeout = 60 * time.Second
+)
+
+func setExitNodePrefs(ctx context.Context, lc exitNodeClient, exitNodeSel string, allowLAN bool) error {
 	// Get current prefs and clone
 	p, err := lc.GetPrefs(ctx)
 	if err != nil {
@@ -334,15 +350,9 @@ func setExitNodePrefs(ctx context.Context, lc *local.Client, exitNodeSel string,
 	// Clear any existing exit node first to avoid conflicts
 	np.ClearExitNode()
 
-	// SetExitNodeIP accepts either IP or MagicDNS base name
-	status, err := lc.Status(ctx)
+	err = resolveExitNode(ctx, lc, np, exitNodeSel)
 	if err != nil {
-		return fmt.Errorf("Status (for MagicDNS exit node resolution): %w", err) //nolint:staticcheck
-	}
-
-	err = np.SetExitNodeIP(exitNodeSel, status)
-	if err != nil {
-		return fmt.Errorf("SetExitNodeIP(%q): %w", exitNodeSel, err)
+		return err
 	}
 
 	mp := &ipn.MaskedPrefs{
@@ -359,4 +369,50 @@ func setExitNodePrefs(ctx context.Context, lc *local.Client, exitNodeSel string,
 	}
 
 	return nil
+}
+
+// resolveExitNode sets the exit node selector on np, waiting for the tailnet peer list to arrive if it has not yet
+// tsnet's Up returns as soon as the backend is running, which is often before the netmap, and with it the peer list, has been delivered
+// Until then a MagicDNS name cannot be resolved and an IP cannot be found among the peers, so a failure is retried while the status has no peers
+// Once peers are present the same failure means the selector is wrong, so it is returned right away instead of being waited for
+func resolveExitNode(ctx context.Context, lc exitNodeClient, np *ipn.Prefs, exitNodeSel string) error {
+	waitCtx, cancel := context.WithTimeout(ctx, exitNodePollTimeout)
+	defer cancel()
+
+	logged := false
+	for {
+		// SetExitNodeIP accepts either IP or MagicDNS base name
+		status, err := lc.Status(ctx)
+		if err != nil {
+			return fmt.Errorf("Status (for MagicDNS exit node resolution): %w", err) //nolint:staticcheck
+		}
+
+		err = np.SetExitNodeIP(exitNodeSel, status)
+		if err == nil {
+			return nil
+		}
+
+		setErr := fmt.Errorf("SetExitNodeIP(%q): %w", exitNodeSel, err)
+		if len(status.Peer) > 0 {
+			return setErr
+		}
+
+		// Log once, so a long wait stays a single line instead of one per poll
+		if !logged {
+			slog.Info("Waiting for the tailnet peer list before setting the exit node", "exitNode", exitNodeSel, "error", err)
+			logged = true
+		}
+
+		select {
+		case <-waitCtx.Done():
+			// Tell the caller's own cancellation apart from the wait running out
+			err = ctx.Err()
+			if err != nil {
+				return fmt.Errorf("canceled while waiting for the tailnet peer list: %w", err)
+			}
+
+			return fmt.Errorf("timed out waiting for the tailnet peer list after %s: %w", exitNodePollTimeout, setErr)
+		case <-time.After(exitNodePollInterval):
+		}
+	}
 }
