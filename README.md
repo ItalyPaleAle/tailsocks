@@ -254,6 +254,112 @@ If you're using Headscale or another custom control server:
 tailsocks --exit-node home-server --login-server https://headscale.example.com
 ```
 
+## Running in the background
+
+By default TailSocks runs in the foreground, and stops when you close the terminal. This section sets it up to start with the machine, and to restart if it fails.
+
+On Linux and macOS, **log in once before you set it up**: run TailSocks in a terminal with the `--state-dir` you plan to use for the service, finish the login, then stop it with Ctrl+C. The service reuses the login saved in that directory. On Windows you install the service first and log in afterwards, as described below.
+
+### Windows
+
+TailSocks can install itself as a Windows service, which runs as LocalSystem. For that reason `install-service` only accepts an executable in a folder under `C:\Program Files`, where only administrators can change it. Copy `tailsocks.exe` to a folder such as `C:\Program Files\TailSocks`, open a terminal **as administrator**, and run `install-service` followed by the flags you would use to run TailSocks normally:
+
+```powershell
+& 'C:\Program Files\TailSocks\tailsocks.exe' install-service --exit-node home-server --state-dir C:\ProgramData\tailsocks
+```
+
+The flags are checked like in a normal run, then the service is installed and started. It starts automatically at boot (delayed, so the network is up first), and is restarted if it fails, after 5, 10, 30 and then 60 seconds.
+
+Then log in. Until you do, the service writes the login URL to its log every few seconds. Print the latest one from the same administrator terminal, open it in a browser, and the service connects on its own once the login is done:
+
+```powershell
+Select-String -Path C:\ProgramData\tailsocks\tailsocks.log -Pattern 'go to: ' | Select-Object -Last 1
+```
+
+Logs are written as JSON to `tailsocks.log` in the state directory, or to the file you pass with `--log-file`, which has to be inside the state directory as well. When the file reaches 10 MB it is renamed to `tailsocks.log.old`, replacing the previous one. The command prints the path of the log file when it is done.
+
+Things to know:
+
+- `--state-dir` has to be a folder right inside `C:\ProgramData`, such as `C:\ProgramData\tailsocks`. The service runs as LocalSystem, so no other user may be able to rename a folder on the way to its state, and in `C:\ProgramData` they can't. Pass it explicitly as above, since it defaults to `tsnet-state` in the current folder. Other relative paths are resolved against the folder you run `install-service` from, and saved as absolute paths.
+- The state directory holds the keys of the node and the login URL, so only the administrators and the service can open it. `install-service` creates it that way, and refuses a folder that already exists unless an earlier `install-service` created it. A `tailsocks` run from a terminal that is not elevated can't use it. When you install again, it also refuses a state directory with a link inside, or with folders but no `tailscaled.state` from an earlier run.
+- The service doesn't run as you, so it doesn't see your environment variables or your home folder. For that reason `install-service` refuses `--oauth2`, an auth key in `TS_AUTHKEY`, `--auth-password -` and `--experimental-tailcat -`.
+- The flags are stored in the configuration of the service, which every user of the machine can read, so `install-service` also refuses `--authkey` and a password passed directly to `--auth-password`. Put the password in a file and pass `--auth-password @path/to/file`. That file, the one you pass to `--experimental-tailcat @path/to/file`, and the one you pass to `--tailcat-key` have to be inside the state directory, so that only administrators can read or change them. The state directory only exists after the first `install-service`, which stops when the file is missing: write the file into the state directory from the same administrator terminal, then run `install-service` again.
+- To update TailSocks, run `Stop-Service tailsocks`, replace the file at the path the service was installed from, then run `Start-Service tailsocks`.
+
+To change the flags, remove the service and install it again. `uninstall-service` stops the service, waits for it to finish, and deletes it:
+
+```powershell
+& 'C:\Program Files\TailSocks\tailsocks.exe' uninstall-service
+```
+
+### Linux
+
+Use a systemd unit. Save this as `/etc/systemd/system/tailsocks.service`, with the path of the binary, the flags, and the state directory changed to match your setup:
+
+```ini
+[Unit]
+Description=TailSocks
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/tailsocks --exit-node home-server --state-dir /var/lib/tailsocks
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Then enable and start it:
+
+```sh
+sudo systemctl enable --now tailsocks
+```
+
+Logs go to the journal: run `journalctl -u tailsocks` to read them.
+
+### macOS
+
+Use a launchd agent, which starts when you log in, not when the machine boots. Save this as `~/Library/LaunchAgents/com.italypaleale.tailsocks.plist`, with the paths changed to match your setup (launchd needs absolute paths, and doesn't expand `~`):
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.italypaleale.tailsocks</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/tailsocks</string>
+    <string>--exit-node</string>
+    <string>home-server</string>
+    <string>--state-dir</string>
+    <string>/Users/you/.tailsocks</string>
+    <string>--log-file</string>
+    <string>/Users/you/.tailsocks/tailsocks.log</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/Users/you/.tailsocks/launchd.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/you/.tailsocks/launchd.log</string>
+</dict>
+</plist>
+```
+
+Then load it:
+
+```sh
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.italypaleale.tailsocks.plist
+```
+
+Logs go to the file passed to `--log-file`, which TailSocks rotates at 10 MB. `launchd.log` only gets what is printed outside of it, such as an error in the flags or a crash. To stop TailSocks and remove it from launchd, run `launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.italypaleale.tailsocks.plist`.
+
 ## Running without a tailnet (tailcat)
 
 TailSocks can also route traffic through a [tailcat](https://github.com/tailscale/tailcat) server instead of joining a tailnet. Tailscale's data plane (WireGuard over DERP) does the work, but there is no control plane involved, so no Tailscale account or auth key. The tailcat server itself is the exit node.
@@ -378,6 +484,8 @@ Since tailcat v0.6.0, `--derpmap-url` on the server also defaults from the `TAIL
 
 ## Command-Line Options
 
+On Windows, the `install-service` and `uninstall-service` subcommands set TailSocks up as a service, and remove it: see [Running in the background](#running-in-the-background). `install-service` takes the options below too.
+
 ```text
 Usage of tailsocks:
       --auth-password string          Password required to use the SOCKS5 and HTTP proxies, under the fixed username 'tailsocks'. Accepts the password itself, '-' to read it from stdin, or '@path/to/file' to read it from a file. Leave unset to allow unauthenticated access.
@@ -390,6 +498,7 @@ Usage of tailsocks:
   -n, --hostname string               Tailscale node name (hostname) (default "tailsocks")
   -p, --http-addr string              HTTP proxy listen address (e.g. '127.0.0.1:5041'). Disabled when empty.
       --local-dns                     Use local DNS resolver instead of resolving DNS through the tunnel
+      --log-file string               Write logs to this file, as JSON, instead of stderr. When the file reaches 10 MB it is renamed to '<file>.old', replacing any earlier one.
   -c, --login-server string           Optional control server URL (e.g. https://controlplane.tld for Headscale)
   -o, --oauth2                        Use OAuth2 credentials for authentication. When set, node is ephemeral by default.
   -a, --socks-addr string             SOCKS5 listen address. Set to an empty value to disable the SOCKS5 proxy. (default "127.0.0.1:5040")
@@ -398,6 +507,7 @@ Usage of tailsocks:
       --tailcat-dns string            DNS server to query through the tailcat tunnel, as 'ip:port', so names resolve on the exit node's side. Ignored when --local-dns is set. (default "1.1.1.1:53")
       --tailcat-key string            Path to the tailcat client identity, which the server allowlists with --allow. Defaults to 'tailcat-key.json' inside --state-dir, created on first run. Use 'new' for a throwaway key.
   -t, --tcp strings                   Forward a local TCP port to a remote host through the exit node, in the form 'LISTEN=TARGET' (e.g. '127.0.0.1:3900=test.com:3900'). Can be repeated to forward multiple ports.
+      --verbose                       Include the verbose lines of the Tailscale logs, the ones tagged like '[v1]', which are hidden by default
   -v, --version                       Show version
 ```
 
