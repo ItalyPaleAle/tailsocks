@@ -13,7 +13,7 @@ require (
 	github.com/stretchr/testify v1.12.1
 	github.com/tailscale/tailcat v0.8.0
 	golang.org/x/net v0.63.0
-	tailscale.com v1.106.6
+	tailscale.com v1.106.7
 )
 
 require (
