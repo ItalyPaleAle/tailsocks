@@ -34,7 +34,7 @@ func (d *tunnelDialer) Dial(ctx context.Context, network string, addr string) (n
 		return nil, fmt.Errorf("invalid address '%s': %w", addr, err)
 	}
 
-	// The SOCKS5 server resolves names itself before invoking the dialer, so addresses usually arrive as IPs and skip the lookup
+	// The local SOCKS5 server passes domain names directly to this dialer
 	ip := net.ParseIP(host)
 	if ip == nil {
 		ctx, ip, err = d.resolver.Resolve(ctx, host)

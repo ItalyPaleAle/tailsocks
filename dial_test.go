@@ -51,7 +51,6 @@ func TestTunnelDialerResolvesNames(t *testing.T) {
 }
 
 // TestTunnelDialerSkipsResolutionForIPs verifies that an address that is already an IP is dialed without a lookup
-// This is the common path for the SOCKS5 proxy, which resolves names itself before invoking the dialer
 func TestTunnelDialerSkipsResolutionForIPs(t *testing.T) {
 	tests := []struct {
 		name string

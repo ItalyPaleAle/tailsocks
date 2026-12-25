@@ -104,6 +104,12 @@ tailsocks --exit-node home-server --socks-addr 127.0.0.1:8080
 tailsocks --exit-node home-server --exit-node-allow-lan-access
 ```
 
+#### SOCKS5 UDP relay
+
+Local listeners (for example `127.0.0.1:5040`) support UDP ASSOCIATE alongside TCP CONNECT. Keep the TCP control connection open while using the returned UDP relay address. Both protocols use the selected tunnel and resolver. Use a trusted local machine: the relay binds to loopback but does not authenticate individual datagrams. Keep datagrams including the SOCKS5 header within 8192 bytes and avoid fragmentation.
+
+Non-loopback and wildcard listeners remain TCP-only. HTTP proxying and `--tcp` port forwards are unchanged.
+
 #### SOCKS5 proxy authentication
 
 By default the SOCKS5 proxy accepts any client. Require a password with `--auth-password` (see [Proxy authentication](#proxy-authentication) below for the ways it can be supplied):
@@ -360,7 +366,7 @@ tailsocks --experimental-tailcat @/etc/tailsocks/token --local-dns
 | Reaching other peers | The whole tailnet | Only the server, and whatever it forwards to |
 | Access control | Tailnet ACLs, device approval, tailnet lock | The server's `--allow` list |
 | LAN access on the exit node | `--exit-node-allow-lan-access` | Always on, not configurable |
-| UDP | Not supported | Not supported |
+| SOCKS5 UDP ASSOCIATE on loopback | Yes | Requires UDP forwarding on the tailcat server |
 
 ### Custom DERP
 

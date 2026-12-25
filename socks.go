@@ -9,6 +9,7 @@ import (
 	"net"
 
 	"github.com/armon/go-socks5"
+	tssocks "tailscale.com/net/socks5"
 )
 
 // singleCredentialStore is a socks5.CredentialStore that accepts exactly one username/password pair
@@ -27,38 +28,48 @@ func (c singleCredentialStore) Valid(user, password string) bool {
 // When username is non-empty, clients must authenticate with matching SOCKS5 username/password credentials
 // The returned listener should be closed to stop the server, and the returned channel is closed once the server stops serving
 func startSocksProxy(ctx context.Context, d dialer, resolver socks5.NameResolver, addr string, username string, password string) (net.Listener, <-chan struct{}, error) {
-	socksConfig := &socks5.Config{
-		// The dialer resolves the name and routes the connection through the active tunnel, so traffic goes via the exit node
-		Dial: d.Dial,
-		// go-socks5 resolves destination names itself and passes the resulting IP to Dial
-		Resolver: resolver,
-		Logger: slog.NewLogLogger(
-			slog.Default().With(slog.String("scope", "socks")).Handler(),
-			slog.LevelInfo,
-		),
-	}
-
-	// Leaving Credentials nil makes go-socks5 accept connections without any authentication
-	if username != "" {
-		socksConfig.Credentials = singleCredentialStore{username: username, password: password}
-	}
-
-	socksServer, err := socks5.New(socksConfig)
-	if err != nil {
-		return nil, nil, fmt.Errorf("error creating socks5 server: %w", err)
-	}
-
 	nlc := net.ListenConfig{}
 	l, err := nlc.Listen(ctx, "tcp", addr)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to listen on '%s': %w", addr, err)
 	}
 
+	// Tailscale's UDP relay does not restrict datagrams to the TCP peer
+	// Keep externally reachable listeners TCP-only, including wildcard binds
+	var serve func(net.Listener) error
+	tcpAddr, ok := l.Addr().(*net.TCPAddr)
+	if ok && tcpAddr.IP.IsLoopback() {
+		server := &tssocks.Server{
+			Dialer:   d.Dial,
+			Username: username,
+			Password: password,
+			Logf: func(format string, args ...any) {
+				slog.Debug(fmt.Sprintf(format, args...), "scope", "socks")
+			},
+		}
+		serve = server.Serve
+	} else {
+		cfg := &socks5.Config{
+			Dial:     d.Dial,
+			Resolver: resolver,
+			Logger:   slog.NewLogLogger(slog.Default().With("scope", "socks").Handler(), slog.LevelInfo),
+		}
+		if username != "" {
+			cfg.Credentials = singleCredentialStore{username: username, password: password}
+		}
+		server, createErr := socks5.New(cfg)
+		if createErr != nil {
+			_ = l.Close()
+			return nil, nil, fmt.Errorf("error creating socks5 server: %w", createErr)
+		}
+		serve = server.Serve
+	}
+
 	doneCh := make(chan struct{})
 	go func() {
 		defer close(doneCh)
 
-		serveErr := socksServer.Serve(l)
+		serveErr := serve(l)
 		if !errors.Is(serveErr, net.ErrClosed) {
 			slog.Warn("SOCKS server stopped", "error", serveErr)
 		} else {
