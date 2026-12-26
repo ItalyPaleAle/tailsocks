@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -22,19 +23,30 @@ func serviceArgsFor(t *testing.T, args ...string) ([]string, string, error) {
 	return serviceArgs(args, opts)
 }
 
-// TestServiceArgsDefaults verifies that the state directory and the log file are pinned to absolute paths, with the log file inside the state directory by default
+// TestServiceArgsDefaults verifies that the state directory is pinned to an absolute path, and that the service gets no log file unless --log-file is set
 func TestServiceArgsDefaults(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 
-	args, logFile, err := serviceArgsFor(t, "--exit-node", "home-server")
-	require.NoError(t, err)
+	tests := map[string][]string{
+		"no log file":    {"--exit-node", "home-server"},
+		"empty log file": {"--exit-node", "home-server", "--log-file="},
+	}
 
-	stateDir := filepath.Join(dir, "tsnet-state")
-	wantLogFile := filepath.Join(stateDir, "tailsocks.log")
+	for name, userArgs := range tests {
+		t.Run(name, func(t *testing.T) {
+			args, logFile, err := serviceArgsFor(t, userArgs...)
+			require.NoError(t, err)
 
-	assert.Equal(t, []string{"--exit-node", "home-server", "--state-dir=" + stateDir, "--log-file=" + wantLogFile}, args)
-	assert.Equal(t, wantLogFile, logFile)
+			assert.Equal(t, slices.Concat(userArgs, []string{"--state-dir=" + filepath.Join(dir, "tsnet-state")}), args)
+			assert.Empty(t, logFile)
+
+			// The service parses these arguments when it starts, so they must not turn file logging back on
+			opts, err := parseArgs(t, args...)
+			require.NoError(t, err)
+			assert.Empty(t, opts.LogFile)
+		})
+	}
 }
 
 // TestServiceArgsAbsolutePaths verifies that absolute paths are kept as they are, and that the flags the user passed stay in front of the overrides
@@ -90,7 +102,6 @@ func TestServiceArgsTailcatPaths(t *testing.T) {
 	assert.Equal(t, []string{
 		"--experimental-tailcat", tokenFile, "--tailcat-key", keyFile,
 		"--state-dir=" + filepath.Join(dir, "tsnet-state"),
-		"--log-file=" + filepath.Join(dir, "tsnet-state", "tailsocks.log"),
 		"--experimental-tailcat=@" + filepath.Join(dir, "tsnet-state", "token.txt"),
 		"--tailcat-key=" + filepath.Join(dir, "tsnet-state", "key.json"),
 	}, args)
@@ -107,8 +118,24 @@ func TestServiceArgsTailcatThrowawayKey(t *testing.T) {
 	assert.Equal(t, []string{
 		"--experimental-tailcat", "tcsometoken", "--tailcat-key", "new",
 		"--state-dir=" + filepath.Join(dir, "tsnet-state"),
-		"--log-file=" + filepath.Join(dir, "tsnet-state", "tailsocks.log"),
 	}, args)
+}
+
+// TestServiceLogMessage verifies that install-service says where the logs are, and how to get the login URL when there is no log file
+func TestServiceLogMessage(t *testing.T) {
+	logFile := filepath.Join("state", "tailsocks.log")
+
+	assert.Equal(t, "Logs are written to "+logFile, serviceLogMessage(logFile, false))
+	assert.Equal(t, "Logs are written to "+logFile, serviceLogMessage(logFile, true))
+
+	msg := serviceLogMessage("", false)
+	assert.Contains(t, msg, "Logs are not written to a file")
+	assert.Contains(t, msg, "login URL")
+
+	// There is no login in tailcat mode
+	msg = serviceLogMessage("", true)
+	assert.Contains(t, msg, "Logs are not written to a file")
+	assert.NotContains(t, msg, "login URL")
 }
 
 // TestServiceArgsRejects verifies what install-service refuses: values a service cannot get when it starts, secrets that would be saved in its configuration, and files outside the state directory

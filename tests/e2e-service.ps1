@@ -28,6 +28,7 @@ $passwordFile = Join-Path $stateDir 'password.txt'
 
 $tailnetFlags = @('--exit-node', 'e2e', '--login-server', 'http://127.0.0.1:1')
 $serviceFlags = $tailnetFlags + @('--state-dir', $stateDir, '--auth-password', "@$passwordFile")
+$logFlags = @('--log-file', $logFile)
 
 function Get-TestService {
     Get-CimInstance -ClassName Win32_Service -Filter "Name='$serviceName'"
@@ -137,7 +138,7 @@ try {
     Write-Host 'Installing the service...'
 
     Set-Content -LiteralPath $passwordFile -Value 'e2e-password'
-    Assert-Succeeds (@('install-service') + $serviceFlags) "Installed and started the $serviceName service"
+    Assert-Succeeds (@('install-service') + $serviceFlags + $logFlags) "Logs are written to $logFile"
     $processId = Wait-Running
     Assert-StateDirLocked
 
@@ -180,11 +181,21 @@ try {
     Write-Host 'PASS: the service is stopped and removed'
 
     # Changing the flags means installing again, on top of the state that the first install left
-    Write-Host 'Installing again with other flags...'
+    Write-Host 'Installing again with other flags, and without a log file...'
 
-    Assert-Succeeds (@('install-service') + $serviceFlags + @('--hostname', 'tailsocks-e2e')) "Installed and started the $serviceName service"
+    Remove-Item -LiteralPath $logFile
+    Assert-Succeeds (@('install-service') + $serviceFlags + @('--hostname', 'tailsocks-e2e')) 'Logs are not written to a file'
     $processId = Wait-Running
-    Assert-True ((Get-TestService).PathName.Contains('--hostname tailsocks-e2e')) 'Expected the command line of the service to have the new flags'
+    $pathName = (Get-TestService).PathName
+    Assert-True ($pathName.Contains('--hostname tailsocks-e2e')) 'Expected the command line of the service to have the new flags'
+    Assert-True (-not $pathName.Contains('--log-file')) "Expected the command line of the service not to have a log file, but it is: $pathName"
+
+    # Without a log file there is nothing to wait for, so give the service the time to start and write one if it was going to
+    Start-Sleep -Seconds 5
+    Assert-True ((Get-TestService).ProcessId -eq $processId) 'Expected the service to stay up without a log file, but it stopped or was restarted'
+    Assert-True (-not (Test-Path -LiteralPath $logFile)) 'Expected no log file without --log-file'
+
+    Write-Host 'PASS: the service runs without a log file'
 
     Write-Host 'Uninstalling the service while it is stopped...'
 

@@ -99,6 +99,7 @@ Runs `install-service` and `uninstall-service` against the real Windows service 
 2. The service is installed with the right settings, only administrators can open its state directory, and it keeps running
 3. A second install is refused, and the service is restarted when its process is killed
 4. The service is removed both while it runs and while it is stopped, and can be installed again on top of the same state
+5. The service writes a log file only when it is installed with `--log-file`
 
 The service never logs in, so the test needs no secrets and no exit node.
 
