@@ -40,7 +40,7 @@ weight: 80
 
 ## Windows: `install-service` refuses `--state-dir`
 
-If `install-service` reports that `--state-dir` lets your user account in, you likely opened the folder in Windows Explorer and clicked **Continue** on the UAC prompt, which permanently adds your account to the folder's permissions.
+If `install-service` reports that `--state-dir` lets your user account in, you likely opened the folder in Windows Explorer and clicked *Continue* on the UAC prompt, which permanently adds your account to the folder's permissions.
 
 To keep your existing Tailscale state, remove your account from the folder's permissions in an administrator terminal, then run `install-service` again:
 
