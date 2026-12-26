@@ -1,3 +1,5 @@
+//go:build windows
+
 package main
 
 import (
@@ -9,9 +11,6 @@ import (
 )
 
 const (
-	// Windows Event Log source name registered under Application
-	serviceEventLogSource = "tailsocks"
-
 	// Event IDs written to the Windows Application Event Log
 	// EventCreate.exe only includes message templates for IDs 1 through 1000
 	eventIDLoginURL        uint32 = 1

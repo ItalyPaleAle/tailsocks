@@ -13,6 +13,9 @@ const (
 	// Subcommands that install and remove the Windows service
 	installServiceCommand   = "install-service"
 	uninstallServiceCommand = "uninstall-service"
+
+	// Windows Event Log source name registered under Application
+	serviceEventLogSource = "tailsocks"
 )
 
 // runServiceCommand runs the install-service or uninstall-service subcommand, if that is what the process was started with
