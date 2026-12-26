@@ -7,12 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 	"unsafe"
 
+	"github.com/italypaleale/go-kit/signals"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
@@ -149,20 +152,60 @@ func installService() error {
 		return err
 	}
 
-	err = s.Start()
+	// Register the Windows Application Event Log source so startup errors, login URLs, and auth expiration notices format cleanly
+	err = installEventLogSource(serviceName)
 	if err != nil {
-		if logFile == "" {
-			return fmt.Errorf("the service was installed, but it failed to start (it has no log file, because --log-file is not set): %w", err)
-		}
-
-		return fmt.Errorf("the service was installed, but it failed to start (the log file is '%s'): %w", logFile, err)
+		slog.Warn("Failed to register Windows Event Log source; continuing without Event Log registration", "error", err)
 	}
 
-	//nolint:forbidigo
-	fmt.Printf(
-		"Installed and started the %s service\n%s\nTo remove it, run '%s %s' from an administrator terminal\n",
-		serviceName, serviceLogMessage(logFile, opts.TailcatMode()), filepath.Base(exePath), uninstallServiceCommand,
+	// Create a restricted ephemeral named pipe before starting the service so it can send live startup status back to this terminal
+	var (
+		pipeListener net.Listener
+		startArgs    []string
 	)
+	pipeName, pipeErr := generateStartupPipeName()
+	if pipeErr == nil {
+		pipeListener, pipeErr = listenStartupPipe(pipeName)
+	}
+	if pipeErr != nil {
+		slog.Warn("Failed to create startup status pipe; live startup status will not be shown", "error", pipeErr)
+	} else {
+		defer func() {
+			_ = pipeListener.Close()
+		}()
+		startArgs = []string{startupPipeArgPrefix + pipeName}
+	}
+
+	err = s.Start(startArgs...)
+	if err != nil {
+		return fmt.Errorf(
+			"the service was installed, but it failed to start (%s; check the Windows Application Event Log with: %s): %w",
+			serviceLogHint(logFile), serviceEventLogCommand(serviceName), err,
+		)
+	}
+
+	var (
+		ev      startupStatusEvent
+		waitErr error
+	)
+	if pipeListener != nil {
+		fmt.Printf("Waiting for the %s service to start (press Ctrl+C to stop waiting)…\n", serviceName) //nolint:forbidigo
+
+		sigCtx := signals.SignalContext(context.Background())
+		waitCtx, cancelWait := context.WithTimeout(sigCtx, startupWaitTimeout)
+		defer cancelWait()
+
+		ev, waitErr = waitForStartupEvent(waitCtx, pipeListener)
+	} else {
+		waitErr = pipeErr
+	}
+
+	output, err := formatInstallServiceResult(filepath.Base(exePath), logFile, opts.TailcatMode(), ev, waitErr)
+	if err != nil {
+		return err
+	}
+
+	fmt.Print(output) //nolint:forbidigo
 
 	return nil
 }
@@ -236,9 +279,9 @@ func lockStateDir(dir string) error {
 		_ = windows.CloseHandle(root)
 	}()
 
-	err = checkOnlyAdmins(root)
-	if err != nil {
-		return fmt.Errorf("the state directory '%s' exists, but %w, so the service cannot trust it: remove it, or pass a folder that does not exist yet", dir, err)
+	issue := checkOnlyAdmins(root)
+	if issue != nil {
+		return formatStateDirACLError(dir, *issue)
 	}
 
 	// Setting the permissions again puts them back exactly as they should be, for the files inside to inherit
@@ -317,36 +360,54 @@ func openNoFollow(path string, access uint32) (windows.Handle, error) {
 	return h, nil
 }
 
-// checkOnlyAdmins returns an error unless what h refers to belongs to the administrators or to SYSTEM, and lets nobody else in
-func checkOnlyAdmins(h windows.Handle) error {
+// checkOnlyAdmins returns a structured issue unless what h refers to belongs to the administrators or to SYSTEM, and lets nobody else in
+func checkOnlyAdmins(h windows.Handle) *stateDirACLIssue {
 	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
-		return fmt.Errorf("its permissions cannot be read (%w)", err)
+		return &stateDirACLIssue{
+			reason: "its permissions cannot be read",
+			cause:  err,
+		}
 	}
 
 	owner, _, err := sd.Owner()
 	if err != nil {
-		return fmt.Errorf("its owner cannot be read (%w)", err)
+		return &stateDirACLIssue{
+			reason: "its owner cannot be read",
+			cause:  err,
+		}
 	}
 	if !isAdminSID(owner) {
-		return fmt.Errorf("it belongs to %s", accountName(owner))
+		name := accountName(owner)
+		return &stateDirACLIssue{
+			reason:          "it belongs to " + name,
+			unexpectedOwner: name,
+		}
 	}
 
 	dacl, _, err := sd.DACL()
 	if err != nil {
-		return fmt.Errorf("its permissions cannot be read (%w)", err)
+		return &stateDirACLIssue{
+			reason: "its permissions cannot be read",
+			cause:  err,
+		}
 	}
 
 	// A null DACL is one that lets everyone in
 	if dacl == nil {
-		return errors.New("it lets everyone in")
+		return &stateDirACLIssue{
+			reason: "it lets everyone in",
+		}
 	}
 
 	for i := range dacl.AceCount {
 		var ace *windows.ACCESS_ALLOWED_ACE
 		err = windows.GetAce(dacl, uint32(i), &ace)
 		if err != nil {
-			return fmt.Errorf("its permissions cannot be read (%w)", err)
+			return &stateDirACLIssue{
+				reason: "its permissions cannot be read",
+				cause:  err,
+			}
 		}
 
 		switch ace.Header.AceType {
@@ -356,13 +417,19 @@ func checkOnlyAdmins(h windows.Handle) error {
 			// An ACE that denies access only takes it away
 			continue
 		default:
-			return errors.New("its permissions include a kind of entry that install-service does not check")
+			return &stateDirACLIssue{
+				reason: "its permissions include a kind of entry that install-service does not check",
+			}
 		}
 
 		// The account of an ACE that allows access starts where the SidStart field is
 		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart)) // #nosec G103 -- this is how the layout of an ACE is read, the SID is not a fixed-size field
 		if !isAdminSID(sid) {
-			return fmt.Errorf("it lets %s in", accountName(sid))
+			name := accountName(sid)
+			return &stateDirACLIssue{
+				reason:            "it lets " + name + " in",
+				unexpectedAccount: name,
+			}
 		}
 	}
 
@@ -514,6 +581,11 @@ func uninstallService() error {
 		return fmt.Errorf("failed to delete the service: %w", err)
 	}
 
+	err = removeEventLogSource(serviceName)
+	if err != nil {
+		slog.Warn("Failed to remove Windows Event Log source", "error", err)
+	}
+
 	fmt.Printf("Stopped and removed the %s service\n", serviceName) //nolint:forbidigo
 
 	return nil
@@ -564,8 +636,31 @@ type serviceHandler struct {
 }
 
 // Execute implements svc.Handler
-func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
+func (h *serviceHandler) Execute(args []string, requests <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
 	status <- svc.Status{State: svc.StartPending}
+
+	// Open the Windows Event Log if available; failure is non-fatal so the service still runs
+	evlog := openServiceEventLogger(serviceName)
+
+	// Connect to the ephemeral startup pipe passed by install-service, if any
+	var reporter *startupEventReporter
+	pipeName := parseStartupPipeArg(args)
+	if pipeName != "" {
+		dialCtx, cancelDial := context.WithTimeout(context.Background(), startupPipeDialTimeout)
+		conn, err := dialStartupPipe(dialCtx, pipeName)
+		cancelDial()
+		if err != nil {
+			slog.Debug("Failed to connect to install-service startup pipe", "error", err)
+		} else {
+			reporter = newStartupEventReporter(conn)
+		}
+	}
+
+	observer := &serviceLifecycleObserver{
+		reporter: reporter,
+		evlog:    evlog,
+	}
+	defer observer.Close()
 
 	// The context is canceled when the service is asked to stop, which is what makes the proxy shut down
 	ctx, cancel := context.WithCancel(context.Background())
@@ -573,7 +668,7 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, h.opts)
+		done <- runWithObserver(ctx, h.opts, observer)
 	}()
 
 	// Say that the service is running right away rather than once the tunnel is up
@@ -597,6 +692,7 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 			}
 
 		case err := <-done:
+			observer.OnError(err)
 			return h.finish(err)
 		}
 	}

@@ -134,6 +134,7 @@ func TestLockStateDirRefusesUnlocked(t *testing.T) {
 
 	err = lockStateDir(dir)
 	require.ErrorContains(t, err, "exists, but")
+	require.ErrorContains(t, err, "icacls")
 	assert.Equal(t, before, securityOf(t, dir))
 }
 
