@@ -324,9 +324,9 @@ Then log in. Until you do, the service writes the login URL to its log file ever
 Select-String -Path C:\ProgramData\tailsocks\tailsocks.log -Pattern 'go to: ' | Select-Object -Last 1
 ```
 
-Pass just a file name to `--log-file`, such as `tailsocks.log`, and the file is created in the state directory. A path with a folder also works, as long as it is inside the state directory. Logs are written as JSON, and when the file reaches 10 MB it is renamed to `tailsocks.log.old`, replacing the previous one.
+Pass just a file name to `--log-file`, such as `tailsocks.log`, and the file is created in the state directory (a path with a folder also works, as long as it is inside the state directory). Logs are written as JSON, and when the file reaches 10 MB it is renamed to `tailsocks.log.old`, replacing the previous one.
 
-To run the service without a log file, leave out `--log-file`. The login URL is only written to the log, so log in with `--log-file` first, then remove the service and install it again without it: the login is saved in the state directory. If the node has to log in again later, for example because its key expired, install the service with `--log-file` again. Tailscale still keeps a log buffer of its own in the state directory (`tailscaled.log1.txt` and `tailscaled.log2.txt`), which `--log-file` does not control.
+The login URL is only written to the log, so log in with `--log-file` first, then remove the service and install it again without it. If the node has to log in again later, for example because its key expired, install the service with `--log-file` again. Note that Tailscale still keeps a log buffer of its own in the state directory (`tailscaled.log1.txt` and `tailscaled.log2.txt`), which `--log-file` does not control.
 
 Notes:
 
@@ -507,7 +507,7 @@ Usage of tailsocks:
   -n, --hostname string               Tailscale node name (hostname) (default "tailsocks")
   -p, --http-addr string              HTTP proxy listen address (e.g. '127.0.0.1:5041'). Disabled when empty.
       --local-dns                     Use local DNS resolver instead of resolving DNS through the tunnel
-      --log-file string               Write logs to this file, as JSON, instead of stderr. A file name on its own, such as 'tailsocks.log', is created inside --state-dir. When the file reaches 10 MB it is renamed to '<file>.old' (replacing any earlier one). No log file is written when this is not set.
+      --log-file string               Write logs to this file, as JSON, instead of stderr. A file name on its own, such as 'tailsocks.log', is created inside --state-dir. When the file reaches 10 MB it is renamed to '<file>.old' (replacing any earlier one).
   -c, --login-server string           Optional control server URL (e.g. https://controlplane.tld for Headscale)
   -o, --oauth2                        Use OAuth2 credentials for authentication. When set, node is ephemeral by default.
   -a, --socks-addr string             SOCKS5 listen address. Set to an empty value to disable the SOCKS5 proxy. (default "127.0.0.1:5040")
