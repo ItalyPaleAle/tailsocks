@@ -1,26 +1,51 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
   <title id="title">TailSocks app icon for light backgrounds</title>
-  <desc id="desc">A dark rounded square app icon with a light pixel-dot sock</desc>
+  <desc id="desc">A dark rounded square app icon with two overlapping minimalist socks</desc>
   <defs>
-    <style>.box{fill:#0d0e10}.edge{fill:none;stroke:#2b2f34;stroke-width:1.5}.dot{fill:#f4f5f6}.soft{fill:#bfc4c9}</style>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#191e26"/>
+      <stop offset="100%" stop-color="#0b0d12"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#353d4b"/>
+      <stop offset="100%" stop-color="#1b2029"/>
+    </linearGradient>
+    <linearGradient id="front" x1="0" y1="0" x2="0.4" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#dde4ee"/>
+    </linearGradient>
+    <path id="sock" d="M -12 -38 L 11 -38 C 13.5 -38 15 -36.5 15 -34 L 15 3 C 15 9.5 18.5 12.5 25 12.5 L 31 12.5 C 39.5 12.5 45 18 45 25.5 C 45 33 39.5 38.5 31 38.5 L 1 38.5 C -10 38.5 -16 31.5 -16 20.5 L -16 -34 C -16 -36.5 -14.5 -38 -12 -38 Z"/>
+    <clipPath id="clip">
+      <use href="#sock"/>
+    </clipPath>
+    <mask id="cuff">
+      <rect x="-30" y="-50" width="90" height="100" fill="#ffffff"/>
+      <rect x="-20" y="-28.5" width="40" height="4.2" fill="#000000"/>
+      <rect x="-20" y="-20.3" width="40" height="4.2" fill="#000000"/>
+    </mask>
+    <mask id="back-cut">
+      <rect x="0" y="0" width="128" height="128" fill="#ffffff"/>
+      <g transform="translate(48 69) rotate(-13) scale(0.75)">
+        <use href="#sock" fill="#000000" stroke="#000000" stroke-width="8.5" stroke-linejoin="round"/>
+      </g>
+    </mask>
   </defs>
-  <rect class="box" x="8" y="8" width="112" height="112" rx="16"/>
-  <rect class="edge" x="8.75" y="8.75" width="110.5" height="110.5" rx="15.25"/>
-  <g>
-    <circle class="soft" cx="38" cy="31" r="4.4"/>
-    <circle class="soft" cx="51" cy="31" r="4.4"/>
-    <circle class="soft" cx="64" cy="31" r="4.4"/>
-    <circle class="dot" cx="38" cy="44" r="4.4"/>
-    <circle class="dot" cx="64" cy="44" r="4.4"/>
-    <circle class="dot" cx="38" cy="57" r="4.4"/>
-    <circle class="dot" cx="64" cy="57" r="4.4"/>
-    <circle class="dot" cx="38" cy="70" r="4.4"/>
-    <circle class="dot" cx="64" cy="70" r="4.4"/>
-    <circle class="dot" cx="77" cy="70" r="4.4"/>
-    <circle class="soft" cx="38" cy="83" r="4.4"/>
-    <circle class="dot" cx="90" cy="83" r="4.4"/>
-    <circle class="dot" cx="51" cy="96" r="4.4"/>
-    <circle class="dot" cx="64" cy="96" r="4.4"/>
-    <circle class="soft" cx="77" cy="96" r="4.4"/>
+  <rect x="6" y="6" width="116" height="116" rx="26" fill="url(#bg)"/>
+  <rect x="6.75" y="6.75" width="114.5" height="114.5" rx="25.25" fill="none" stroke="url(#edge)" stroke-width="1.5"/>
+  <g mask="url(#back-cut)">
+    <g transform="translate(76 56) rotate(5) scale(0.72)" mask="url(#cuff)">
+      <g clip-path="url(#clip)">
+        <use href="#sock" fill="#4c586c"/>
+        <circle cx="-13" cy="33" r="14.5" fill="#384254"/>
+        <circle cx="43" cy="25.5" r="13.5" fill="#384254"/>
+      </g>
+    </g>
+  </g>
+  <g transform="translate(48 69) rotate(-13) scale(0.75)" mask="url(#cuff)">
+    <g clip-path="url(#clip)">
+      <use href="#sock" fill="url(#front)"/>
+      <circle cx="-13" cy="33" r="14.5" fill="#94a3b8"/>
+      <circle cx="43" cy="25.5" r="13.5" fill="#94a3b8"/>
+    </g>
   </g>
 </svg>
