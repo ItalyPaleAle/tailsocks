@@ -63,6 +63,27 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  test-windows:
+    name: Test (Windows)
+    runs-on: windows-2025
+    permissions:
+      contents: read
+    env:
+      CGO_ENABLED: "0"
+    steps:
+
+      - name: Checkout code
+        uses: actions/checkout@v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: 'go.mod'
+
+      - name: Run unit tests
+        run: |
+          go test ./...
+
   e2e-matrix:
     name: E2E Matrix Config
     runs-on: ubuntu-26.04

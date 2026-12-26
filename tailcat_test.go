@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -94,6 +95,11 @@ func TestTailcatKeyIsStable(t *testing.T) {
 
 // TestTailcatKeyFileIsPrivate verifies the key is not written world-readable
 func TestTailcatKeyFileIsPrivate(t *testing.T) {
+	// Windows controls access with ACLs, and Go reports every writable file there as 0666
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes do not describe who can read a file on Windows")
+	}
+
 	stateDir := t.TempDir()
 
 	_, path, err := loadOrCreateTailcatKey(stateDir, "")
