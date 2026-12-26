@@ -22,9 +22,6 @@ const (
 	// Name of the Windows service
 	serviceName = "tailsocks"
 
-	// Shown next to the service in the Services console
-	serviceDescription = "SOCKS5 and HTTP proxy that routes traffic through a Tailscale exit node"
-
 	// How long uninstalling waits for the service to stop before giving up
 	serviceStopTimeout = 30 * time.Second
 
@@ -104,8 +101,7 @@ func installService() error {
 	if err == nil {
 		_ = existing.Close()
 		return alreadyInstalled
-	}
-	if !errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+	} else if !errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
 		return fmt.Errorf("failed to check whether the service is installed: %w", err)
 	}
 
@@ -120,8 +116,7 @@ func installService() error {
 	_, _, err = resolveProxyAuth(opts)
 	if err == nil && strings.HasPrefix(opts.Tailcat, "@") {
 		_, err = readTailcatTokenFile(strings.TrimPrefix(opts.Tailcat, "@"))
-	}
-	if err != nil {
+	} else if err != nil {
 		return fmt.Errorf("%w (the state directory '%s' exists now, and only administrators can write to it: put the file there from this terminal, then run install-service again)", err, stateDir)
 	}
 
@@ -132,7 +127,7 @@ func installService() error {
 		DelayedAutoStart: true,
 		ErrorControl:     mgr.ErrorNormal,
 		DisplayName:      serviceName,
-		Description:      serviceDescription,
+		Description:      "SOCKS5 and HTTP proxy that routes traffic through a Tailscale exit node",
 	}, args...)
 	switch {
 	case errors.Is(err, windows.ERROR_SERVICE_EXISTS):
@@ -142,7 +137,9 @@ func installService() error {
 	case err != nil:
 		return fmt.Errorf("failed to create the service: %w", err)
 	}
-	defer func() { _ = s.Close() }()
+	defer func() {
+		_ = s.Close()
+	}()
 
 	err = configureRecovery(s)
 	if err != nil {
@@ -156,7 +153,11 @@ func installService() error {
 		return fmt.Errorf("the service was installed, but it failed to start (the log file is '%s'): %w", logFile, err)
 	}
 
-	fmt.Printf("Installed and started the %s service\nLogs are written to %s\nTo remove it, run '%s %s' from an administrator terminal\n", serviceName, logFile, filepath.Base(exePath), uninstallServiceCommand) //nolint:forbidigo
+	//nolint:forbidigo
+	fmt.Printf(
+		"Installed and started the %s service\nLogs are written to %s\nTo remove it, run '%s %s' from an administrator terminal\n",
+		serviceName, logFile, filepath.Base(exePath), uninstallServiceCommand,
+	)
 
 	return nil
 }
@@ -171,7 +172,10 @@ func checkStateDirLocation(stateDir string) error {
 	}
 
 	if !strings.EqualFold(filepath.Dir(stateDir), filepath.Clean(programData)) {
-		return fmt.Errorf("pass a --state-dir right inside %s, such as %s: the service runs as LocalSystem, so other users must not be able to rename any folder on the way to its state", programData, filepath.Join(programData, serviceName))
+		return fmt.Errorf(
+			"pass a --state-dir right inside %s, such as %s: the service runs as LocalSystem, so other users must not be able to rename any folder on the way to its state",
+			programData, filepath.Join(programData, serviceName),
+		)
 	}
 
 	return nil
@@ -223,7 +227,9 @@ func lockStateDir(dir string) error {
 	if err != nil {
 		return fmt.Errorf("the state directory '%s': %w", dir, err)
 	}
-	defer func() { _ = windows.CloseHandle(root) }()
+	defer func() {
+		_ = windows.CloseHandle(root)
+	}()
 
 	err = checkOnlyAdmins(root)
 	if err != nil {
@@ -261,7 +267,9 @@ func lockStateDir(dir string) error {
 		if err != nil {
 			return fmt.Errorf("'%s': %w", path, err)
 		}
-		defer func() { _ = windows.CloseHandle(h) }()
+		defer func() {
+			_ = windows.CloseHandle(h)
+		}()
 
 		err = windows.SetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.UNPROTECTED_DACL_SECURITY_INFORMATION, owner, nil, childDACL, nil)
 		if err != nil {
@@ -295,8 +303,7 @@ func openNoFollow(path string, access uint32) (windows.Handle, error) {
 	err = windows.GetFileInformationByHandle(h, &info)
 	if err == nil && info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
 		err = errors.New("it is a link")
-	}
-	if err != nil {
+	} else if err != nil {
 		_ = windows.CloseHandle(h)
 		return windows.InvalidHandle, err
 	}
@@ -338,6 +345,7 @@ func checkOnlyAdmins(h windows.Handle) error {
 
 		switch ace.Header.AceType {
 		case windows.ACCESS_ALLOWED_ACE_TYPE:
+			// Nop
 		case windows.ACCESS_DENIED_ACE_TYPE:
 			// An ACE that denies access only takes it away
 			continue
@@ -454,16 +462,19 @@ func uninstallService() error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = m.Disconnect() }()
+	defer func() {
+		_ = m.Disconnect()
+	}()
 
 	s, err := m.OpenService(serviceName)
 	if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
 		return fmt.Errorf("the %s service is not installed", serviceName)
-	}
-	if err != nil {
+	} else if err != nil {
 		return fmt.Errorf("failed to open the service: %w", err)
 	}
-	defer func() { _ = s.Close() }()
+	defer func() {
+		_ = s.Close()
+	}()
 
 	status, err := s.Query()
 	if err != nil {
@@ -507,8 +518,7 @@ func connectServiceManager() (*mgr.Mgr, error) {
 	m, err := mgr.Connect()
 	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 		return nil, errors.New("access denied: run this from an elevated (administrator) terminal")
-	}
-	if err != nil {
+	} else if err != nil {
 		return nil, fmt.Errorf("failed to connect to the service manager: %w", err)
 	}
 
@@ -527,7 +537,9 @@ func runAsService(opts *Options) (bool, error) {
 		return false, nil
 	}
 
-	h := &serviceHandler{opts: opts}
+	h := &serviceHandler{
+		opts: opts,
+	}
 
 	err = svc.Run(serviceName, h)
 	if err != nil {
@@ -571,7 +583,10 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 				status <- req.CurrentStatus
 			case svc.Stop, svc.Shutdown:
 				// The loop goes on answering the service manager while the proxy shuts down, and the done case below ends it
-				status <- svc.Status{State: svc.StopPending, WaitHint: serviceStopWaitHint}
+				status <- svc.Status{
+					State:    svc.StopPending,
+					WaitHint: serviceStopWaitHint,
+				}
 				cancel()
 			}
 

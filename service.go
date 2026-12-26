@@ -20,7 +20,6 @@ const (
 
 // runServiceCommand runs the install-service or uninstall-service subcommand, if that is what the process was started with
 // It returns false when it was not, and the caller carries on with a normal run
-// This has to happen before the flags are parsed, which would not know what to do with the subcommand
 func runServiceCommand() (bool, error) {
 	if len(os.Args) < 2 {
 		return false, nil
@@ -45,15 +44,14 @@ func runServiceCommand() (bool, error) {
 // serviceArgs returns the arguments the service is started with, and the path of the log file it writes to
 // They are the ones install-service was given, followed by overrides that make every path absolute and pin the log file
 // The service starts in another directory and as another user, so a relative path would not lead where it does for the person installing it
-// When a flag is repeated the last value wins, which is why the overrides come last
 func serviceArgs(userArgs []string, opts *Options) (args []string, logFile string, err error) {
 	// These read from something a service does not have
 	password := strings.TrimSpace(opts.AuthPassword)
 	if password == "-" {
-		return nil, "", errors.New("--auth-password - reads the password from stdin, which a service does not have: use '@path/to/file' instead")
+		return nil, "", errors.New("--auth-password reads the password from stdin, which a service does not have: use '@path/to/file' instead")
 	}
 	if opts.Tailcat == "-" {
-		return nil, "", fmt.Errorf("--experimental-tailcat - reads the %s environment variable, which a service does not get from this terminal: use '@path/to/file' instead", tailcatTokenEnvVar)
+		return nil, "", fmt.Errorf("--experimental-tailcat reads the %s environment variable, which a service does not get from this terminal: use '@path/to/file' instead", tailcatTokenEnvVar)
 	}
 
 	// The arguments are saved in the configuration of the service, which every user of the machine can read
@@ -95,7 +93,10 @@ func serviceArgs(userArgs []string, opts *Options) (args []string, logFile strin
 		return nil, "", errors.New("--log-file must be inside --state-dir, the only folder install-service restricts to administrators, because the log holds the login URL of the node")
 	}
 
-	args = slices.Concat(userArgs, []string{"--state-dir=" + stateDir, "--log-file=" + logFile})
+	args = slices.Concat(userArgs, []string{
+		"--state-dir=" + stateDir,
+		"--log-file=" + logFile,
+	})
 
 	// A value like '@path/to/file' names a file the service reads when it starts
 	for _, ref := range []struct{ flag, value string }{

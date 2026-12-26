@@ -11,7 +11,7 @@ import (
 )
 
 // Size a log file can reach before it is moved aside to start a new one
-const logFileMaxSize = 10 << 20
+const logFileMaxSize = 10 << 20 // 10MB
 
 // Matches the tag Tailscale puts on its verbose log lines, such as "[v1] ", and the one on its structured records, "[v\x00JSON]"
 // It is not always at the start of the line, for example magicsock adds its own prefix before it
@@ -30,8 +30,7 @@ func newLogf(ctx context.Context, logger *slog.Logger, level slog.Level, verbose
 	}
 }
 
-// rotatingFile is an io.Writer that appends to a file, and moves it aside once it would grow past maxSize
-// Only one earlier file is kept: it is named like the log file, plus ".old", and is replaced at every rotation
+// rotatingFile is an io.Writer that appends to a file, and moves it aside once it grows past maxSize
 type rotatingFile struct {
 	mu      sync.Mutex
 	path    string
@@ -56,7 +55,7 @@ func newRotatingFile(path string, maxSize int64) (*rotatingFile, error) {
 }
 
 // open opens the log file for appending, and picks up its current size
-// The caller must hold the lock, or be the only one with access to r
+// The caller must hold the lock or be the only one with access to r
 func (r *rotatingFile) open() error {
 	err := os.MkdirAll(filepath.Dir(r.path), 0o700)
 	if err != nil {

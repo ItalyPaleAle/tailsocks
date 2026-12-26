@@ -24,7 +24,7 @@ import (
 )
 
 func main() {
-	// The service subcommands are told apart before parsing flags, which would not know what to do with them
+	// Parse service sub-commands before parsing the flags
 	handled, err := runServiceCommand()
 	if handled {
 		if err != nil {
@@ -50,20 +50,21 @@ func main() {
 		return
 	}
 
-	err = run(signals.SignalContext(context.Background()), opts)
+	ctx := signals.SignalContext(context.Background())
+	err = run(ctx, opts)
 	if err != nil {
 		kitslog.FatalError(slog.Default(), "tailsocks stopped with an error", err)
 	}
 }
 
 // parseOptions parses the command-line flags
-// --help and --version print what was asked for and exit the process
 func parseOptions() *Options {
 	opts, err := ParseFlags()
 	if err != nil {
 		kitslog.FatalError(slog.Default(), "failed to parse flags", err)
 	}
 
+	// --help and --version print what was asked for and exit the process
 	switch {
 	case opts.ShowHelp:
 		pflag.Usage()
@@ -78,7 +79,6 @@ func parseOptions() *Options {
 
 // run brings up the tunnel and the proxies, and serves until ctx is canceled
 // It returns an error when the proxy fails to start, or stops serving on its own, so that whatever supervises the process restarts it
-// It never exits the process itself, which would keep the Windows service from reporting how it stopped
 func run(ctx context.Context, opts *Options) error {
 	// Parse TCP port-forwarding rules early so invalid input fails before we bring up the tunnel
 	forwards, err := ParsePortForwards(opts.TCPForwards)
@@ -120,7 +120,7 @@ func run(ctx context.Context, opts *Options) error {
 	)
 	//nolint:contextcheck // stopHTTPProxy uses a context of its own, as explained below
 	defer func() {
-		slog.Info("Shutting down...")
+		slog.Info("Shutting down…")
 		if socksListener != nil {
 			_ = socksListener.Close()
 		}

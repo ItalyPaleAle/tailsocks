@@ -21,7 +21,9 @@ func newTestRotatingFile(t *testing.T, maxSize int64) (*rotatingFile, string) {
 
 	r, err := newRotatingFile(path, maxSize)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = r.Close() })
+	t.Cleanup(func() {
+		_ = r.Close()
+	})
 
 	return r, path
 }

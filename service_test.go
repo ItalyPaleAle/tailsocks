@@ -119,11 +119,11 @@ func TestServiceArgsRejects(t *testing.T) {
 	}{
 		"password from stdin": {
 			args:    []string{"-x", "home-server", "--auth-password", "-"},
-			wantErr: []string{"--auth-password -", "@path/to/file"},
+			wantErr: []string{"--auth-password", "@path/to/file"},
 		},
 		"tailcat token from the environment": {
 			args:    []string{"--experimental-tailcat", "-"},
-			wantErr: []string{"--experimental-tailcat -", "@path/to/file"},
+			wantErr: []string{"--experimental-tailcat", "@path/to/file"},
 		},
 		"auth key": {
 			args:    []string{"-x", "home-server", "--authkey", "tskey-auth-secret"},
