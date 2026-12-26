@@ -31,6 +31,9 @@ jobs:
         with:
           go-version-file: 'go.mod'
 
+      - name: Verify actions lockfile
+        uses: github/gh-actions-lock@verify/v0.5.1
+
       - name: Check Go dependency minimum age
         run: |
           go tool gomod-age
