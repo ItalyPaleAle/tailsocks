@@ -285,15 +285,16 @@ func TestTailcatEndToEndUDPDNS(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "203.0.113.90", ip.String())
 
-	// The stub is reachable only from the far side of the tunnel, so datagrams arriving at it are proof the tunnel carried them
-	assert.Positive(t, dns.udpQueries.Load())
-
 	// Which transport wins a race between two working ones is a matter of timing, so pin it: this answer can only have come back over UDP
 	pinTransport(resolver, dnsTransportUDP)
 
 	_, ip, err = resolver.Resolve(t.Context(), "pinned.private")
 	require.NoError(t, err)
 	assert.Equal(t, "203.0.113.91", ip.String())
+
+	// The stub is reachable only from the far side of the tunnel, so datagrams arriving at it are proof the tunnel carried them
+	// This is only certain after the pinned lookup, since TCP can win the one before it with no datagram having arrived yet
+	assert.Positive(t, dns.udpQueries.Load())
 }
 
 // TestTailcatReusesPersistedKey verifies that a second run presents the same identity to the server, without needing a live tunnel to check it
