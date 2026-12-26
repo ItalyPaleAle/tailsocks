@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/pflag"
@@ -72,7 +73,7 @@ func ParseFlags() (*Options, error) {
 	pflag.StringVarP(&cfg.LoginServer, "login-server", "c", "", "Optional control server URL (e.g. https://controlplane.tld for Headscale)")
 	pflag.BoolVarP(&ephemeral, "ephemeral", "e", false, "Make this node ephemeral (auto-cleanup on disconnect)")
 	pflag.BoolVar(&cfg.LocalDNS, "local-dns", false, "Use local DNS resolver instead of resolving DNS through the tunnel")
-	pflag.StringVar(&cfg.LogFile, "log-file", "", "Write logs to this file, as JSON, instead of stderr. When the file reaches 10 MB it is renamed to '<file>.old' (replacing any earlier one).")
+	pflag.StringVar(&cfg.LogFile, "log-file", "", "Write logs to this file, as JSON, instead of stderr. A file name on its own, such as 'tailsocks.log', is created inside --state-dir. When the file reaches 10 MB it is renamed to '<file>.old' (replacing any earlier one).")
 	pflag.BoolVar(&cfg.Verbose, "verbose", false, "Include the verbose lines of the Tailscale logs")
 	pflag.StringVar(&cfg.Tailcat, "experimental-tailcat", "", "Experimental. Connect through a tailcat server instead of joining a tailnet. Accepts a token, a DNS name whose \"tailcat=\" TXT record holds one, '@path/to/file', or '-' to read the "+tailcatTokenEnvVar+" environment variable.")
 	pflag.StringVar(&cfg.TailcatKey, "tailcat-key", "", "Path to the tailcat client identity, which the server allowlists with --allow. Defaults to '"+tailcatKeyFileName+"' inside --state-dir, created on first run. Use 'new' for a throwaway key.")
@@ -122,7 +123,33 @@ func ParseFlags() (*Options, error) {
 		return nil, errors.New("at least one of --socks-addr and --http-addr must be set")
 	}
 
+	cfg.LogFile, err = resolveLogFile(cfg.StateDir, cfg.LogFile)
+	if err != nil {
+		return nil, err
+	}
+
 	return cfg, nil
+}
+
+// resolveLogFile returns the path of the log file, which is inside the state directory when --log-file is just a file name
+// A path that names a folder, even if only the current one as in './tailsocks.log', is returned as it is
+func resolveLogFile(stateDir string, logFile string) (string, error) {
+	// File logging is disabled
+	if logFile == "" {
+		return "", nil
+	}
+
+	dir, name := filepath.Split(logFile)
+	if name == "" || name == "." || name == ".." {
+		return "", fmt.Errorf("invalid --log-file %q: expected a file, not a folder", logFile)
+	}
+
+	// Windows device names such as NUL are not local, and they have to stay as they are to mean the device rather than a file
+	if dir != "" || !filepath.IsLocal(name) {
+		return logFile, nil
+	}
+
+	return filepath.Join(stateDir, name), nil
 }
 
 // validateModeFlags rejects flags that belong to the mode the process is not running in, and checks the requirements of the mode it is
