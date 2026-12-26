@@ -1,6 +1,9 @@
 # E2E Tests
 
-This folder contains end-to-end checks orchestrated by shell scripts.
+This folder contains end-to-end checks orchestrated by scripts:
+
+- [`e2e.sh`](#e2esh) tests the proxies through a real exit node
+- [`e2e-service.ps1`](#e2e-serviceps1) tests the commands that install and uninstall the Windows service
 
 ## `e2e.sh`
 
@@ -88,9 +91,33 @@ E2E_TS_OAUTH_TAG=tag-name \
 bash tests/e2e.sh
 ```
 
+## `e2e-service.ps1`
+
+Runs `install-service` and `uninstall-service` against the real Windows service manager, then verifies:
+
+1. Unsafe installs are refused: an executable outside `C:\Program Files`, a `--state-dir` outside `C:\ProgramData`, or a missing token or password file
+2. The service is installed with the right settings, only administrators can open its state directory, and it keeps running
+3. A second install is refused, and the service is restarted when its process is killed
+4. The service is removed both while it runs and while it is stopped, and can be installed again on top of the same state
+
+The service never logs in, so the test needs no secrets and no exit node.
+
+It needs Windows, PowerShell 7 and an administrator terminal. It refuses to run if the `tailsocks` service is already installed, and removes everything it creates.
+
+```powershell
+go build -o .bin/ .
+$env:E2E_TAILSOCKS_BIN = '.bin/tailsocks.exe'
+./tests/e2e-service.ps1
+```
+
+### Env vars
+
+- `E2E_TAILSOCKS_BIN` (required; path to a precompiled `tailsocks.exe`, outside `C:\Program Files`)
+- `E2E_WAIT_TIMEOUT_SEC` (default: `60`; how long to wait for each change in the state of the service)
+
 ## GitHub Actions
 
-The CI workflow (`.github/workflows/ci.yaml`) runs this script in an `e2e` matrix job for both auth modes:
+The CI workflow (`.github/workflows/ci.yaml`) runs `e2e-service.ps1` in the `test-windows` job, and `e2e.sh` in an `e2e` matrix job for both auth modes:
 
 - `authkey`
 - `oauth2`

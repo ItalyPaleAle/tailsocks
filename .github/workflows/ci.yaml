@@ -84,6 +84,17 @@ jobs:
         run: |
           go test ./...
 
+      - name: Build E2E binary (windows/amd64)
+        run: |
+          go build -trimpath -tags ts_omit_ssh -o .bin/ ./
+
+      # This needs no secrets, so unlike the other E2E tests it also runs from forks
+      - name: Run E2E test of the service commands
+        env:
+          E2E_TAILSOCKS_BIN: .bin/tailsocks.exe
+        run: |
+          ./tests/e2e-service.ps1
+
   e2e-matrix:
     name: E2E Matrix Config
     runs-on: ubuntu-26.04
