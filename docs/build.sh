@@ -1,6 +1,6 @@
 #!/bin/sh
 
-set -euxo pipefail
+set -e
 
 GO_VERSION="1.27.5"
 
