@@ -27,7 +27,8 @@ func TestResolveProxyAuth(t *testing.T) {
 
 	t.Run("read from file with @", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "password.txt")
-		require.NoError(t, os.WriteFile(path, []byte("hunter2\n"), 0600))
+		err := os.WriteFile(path, []byte("hunter2\n"), 0600)
+		require.NoError(t, err)
 
 		user, pass, err := resolveProxyAuth(&Options{AuthPassword: "@" + path})
 		require.NoError(t, err)
@@ -47,9 +48,10 @@ func TestResolveProxyAuth(t *testing.T) {
 
 	t.Run("empty file is an error", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "empty.txt")
-		require.NoError(t, os.WriteFile(path, []byte("  \n"), 0600))
+		err := os.WriteFile(path, []byte("  \n"), 0600)
+		require.NoError(t, err)
 
-		_, _, err := resolveProxyAuth(&Options{AuthPassword: "@" + path})
+		_, _, err = resolveProxyAuth(&Options{AuthPassword: "@" + path})
 		require.Error(t, err)
 	})
 
@@ -79,7 +81,9 @@ func withStdin(t *testing.T, content string) {
 
 	_, err = w.WriteString(content)
 	require.NoError(t, err)
-	require.NoError(t, w.Close())
+
+	err = w.Close()
+	require.NoError(t, err)
 
 	original := os.Stdin
 	os.Stdin = r

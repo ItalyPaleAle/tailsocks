@@ -45,6 +45,8 @@ jobs:
           go test ./...
 
       - name: Build E2E binary (linux/amd64)
+        # E2E tests cannot run from forks
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         run: |
           mkdir -p .bin
 
@@ -53,6 +55,8 @@ jobs:
 
       - name: Upload E2E binary artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        # E2E tests cannot run from forks
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         with:
           name: tailsocks-e2e-linux-amd64
           path: .bin/tailsocks-e2e

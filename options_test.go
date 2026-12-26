@@ -148,3 +148,24 @@ func TestParseFlagsRequiresAProxy(t *testing.T) {
 	require.Error(t, err)
 	require.ErrorContains(t, err, "at least one of --socks-addr and --http-addr")
 }
+
+// TestParseFlagsRejectsUnexpectedArguments verifies that a mistyped service subcommand, or one that comes after the flags, is refused instead of starting a normal run
+func TestParseFlagsRejectsUnexpectedArguments(t *testing.T) {
+	tests := map[string]struct {
+		args []string
+		want string
+	}{
+		"mistyped subcommand":          {args: []string{"install-servce", "-x", "linode"}, want: "install-servce"},
+		"subcommand after the flags":   {args: []string{"-x", "linode", installServiceCommand}, want: installServiceCommand},
+		"argument after the separator": {args: []string{"-x", "linode", "--", "extra"}, want: "extra"},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := parseArgs(t, tc.args...)
+			require.Error(t, err)
+			require.ErrorContains(t, err, `unexpected argument "`+tc.want+`"`)
+			require.ErrorContains(t, err, "must come before the flags")
+		})
+	}
+}

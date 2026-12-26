@@ -77,7 +77,7 @@ func TestNormalizeDNSNameRejectsInvalid(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := normalizeDNSName(tt.in)
 			require.Error(t, err)
-			assert.Contains(t, err.Error(), "internationalized domain name")
+			assert.ErrorContains(t, err, "internationalized domain name")
 		})
 	}
 }

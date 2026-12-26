@@ -38,6 +38,8 @@ type Options struct {
 	LoginServer  string
 	Ephemeral    *bool
 	LocalDNS     bool
+	LogFile      string
+	Verbose      bool
 	ShowHelp     bool
 	ShowVersion  bool
 
@@ -70,6 +72,8 @@ func ParseFlags() (*Options, error) {
 	pflag.StringVarP(&cfg.LoginServer, "login-server", "c", "", "Optional control server URL (e.g. https://controlplane.tld for Headscale)")
 	pflag.BoolVarP(&ephemeral, "ephemeral", "e", false, "Make this node ephemeral (auto-cleanup on disconnect)")
 	pflag.BoolVar(&cfg.LocalDNS, "local-dns", false, "Use local DNS resolver instead of resolving DNS through the tunnel")
+	pflag.StringVar(&cfg.LogFile, "log-file", "", "Write logs to this file, as JSON, instead of stderr. When the file reaches 10 MB it is renamed to '<file>.old' (replacing any earlier one).")
+	pflag.BoolVar(&cfg.Verbose, "verbose", false, "Include the verbose lines of the Tailscale logs")
 	pflag.StringVar(&cfg.Tailcat, "experimental-tailcat", "", "Experimental. Connect through a tailcat server instead of joining a tailnet. Accepts a token, a DNS name whose \"tailcat=\" TXT record holds one, '@path/to/file', or '-' to read the "+tailcatTokenEnvVar+" environment variable.")
 	pflag.StringVar(&cfg.TailcatKey, "tailcat-key", "", "Path to the tailcat client identity, which the server allowlists with --allow. Defaults to '"+tailcatKeyFileName+"' inside --state-dir, created on first run. Use 'new' for a throwaway key.")
 	pflag.StringVar(&cfg.TailcatDNS, "tailcat-dns", defaultTailcatDNS, "DNS server to query through the tailcat tunnel, as 'ip:port', so names resolve on the exit node's side. Ignored when --local-dns is set.")
@@ -80,6 +84,11 @@ func ParseFlags() (*Options, error) {
 	err := pflag.CommandLine.Parse(os.Args[1:])
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse flags: %w", err)
+	}
+
+	// A mistyped subcommand, or one that comes after the flags, would otherwise be ignored and start a normal run
+	if pflag.CommandLine.NArg() > 0 {
+		return nil, fmt.Errorf("unexpected argument %q: %s and %s must come before the flags", pflag.CommandLine.Arg(0), installServiceCommand, uninstallServiceCommand)
 	}
 
 	// Check if --ephemeral flag was explicitly set
