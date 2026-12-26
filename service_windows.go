@@ -151,13 +151,17 @@ func installService() error {
 
 	err = s.Start()
 	if err != nil {
+		if logFile == "" {
+			return fmt.Errorf("the service was installed, but it failed to start (it has no log file, because --log-file is not set): %w", err)
+		}
+
 		return fmt.Errorf("the service was installed, but it failed to start (the log file is '%s'): %w", logFile, err)
 	}
 
 	//nolint:forbidigo
 	fmt.Printf(
-		"Installed and started the %s service\nLogs are written to %s\nTo remove it, run '%s %s' from an administrator terminal\n",
-		serviceName, logFile, filepath.Base(exePath), uninstallServiceCommand,
+		"Installed and started the %s service\n%s\nTo remove it, run '%s %s' from an administrator terminal\n",
+		serviceName, serviceLogMessage(logFile, opts.TailcatMode()), filepath.Base(exePath), uninstallServiceCommand,
 	)
 
 	return nil

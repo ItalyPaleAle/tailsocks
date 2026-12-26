@@ -138,6 +138,24 @@ func TestNewRotatingFileError(t *testing.T) {
 	require.ErrorContains(t, err, path)
 }
 
+// TestSetLoggerWithoutLogFile verifies that nothing is written to disk when --log-file is not set
+func TestSetLoggerWithoutLogFile(t *testing.T) {
+	// The logs are not looked at, but this puts the default logger back when the test ends
+	collectLogs(t)
+
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	err := setLogger("")
+	require.NoError(t, err)
+
+	slog.Info("This line goes to stderr")
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Empty(t, entries)
+}
+
 // TestNewLogfDropsVerboseLines verifies that lines tagged like "[v1] ", and Tailscale's structured records, are dropped unless verbose is set, wherever in the line the tag is
 func TestNewLogfDropsVerboseLines(t *testing.T) {
 	tests := []struct {

@@ -60,17 +60,39 @@ func newDNSStub(t *testing.T) *dnsStub {
 	return newDNSStubModes(t, dnsStubAnswers, dnsStubAnswers)
 }
 
+// listenTCPAndUDP binds the same port over both transports, so that one "ip:port" reaches the stub either way
+// The system picks a port that is free over TCP, but another socket may be using it over UDP, in which case this tries again with another port
+func listenTCPAndUDP(t *testing.T) (net.Listener, net.PacketConn) {
+	t.Helper()
+
+	var (
+		lc      net.ListenConfig
+		lastErr error
+	)
+	for range 20 {
+		ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+
+		pc, err := lc.ListenPacket(t.Context(), "udp", ln.Addr().String())
+		if err == nil {
+			return ln, pc
+		}
+		lastErr = err
+
+		// Held until this returns, so that the system does not pick the same port again
+		defer ln.Close() //nolint:errcheck
+	}
+
+	require.NoError(t, lastErr, "found no port that is free over both TCP and UDP")
+
+	return nil, nil
+}
+
 // newDNSStubModes creates a stub that treats each transport as asked, so a server that carries only one of them can be modeled
 func newDNSStubModes(t *testing.T, tcpMode dnsStubMode, udpMode dnsStubMode) *dnsStub {
 	t.Helper()
 
-	var lc net.ListenConfig
-	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-
-	// The same port over UDP, so one "ip:port" reaches the stub either way
-	pc, err := lc.ListenPacket(t.Context(), "udp", ln.Addr().String())
-	require.NoError(t, err)
+	ln, pc := listenTCPAndUDP(t)
 
 	s := &dnsStub{
 		answers: map[string]map[dnsmessage.Type][]netip.Addr{},
@@ -338,20 +360,34 @@ func TestRemoteDNSResolverRemembersTransport(t *testing.T) {
 	stub.set("first.example.com", dnsmessage.TypeA, netip.MustParseAddr("203.0.113.12"))
 	stub.set("second.example.com", dnsmessage.TypeA, netip.MustParseAddr("203.0.113.13"))
 
-	r := NewRemoteDNSResolver(directDial, stub.addr())
+	// The A and the AAAA question are each asked over UDP once
+	const probes = 2
+
+	// TCP is held back until both probes have arrived, since it could otherwise answer first, and leave a probe to arrive at any point later or never be sent
+	dial := func(ctx context.Context, network string, addr string) (net.Conn, error) {
+		for network == "tcp" && stub.udpQueries.Load() < probes {
+			select {
+			case <-ctx.Done():
+				return nil, fmt.Errorf("the UDP probes did not arrive: %w", ctx.Err())
+			case <-time.After(time.Millisecond):
+			}
+		}
+
+		return directDial(ctx, network, addr)
+	}
+
+	r := NewRemoteDNSResolver(dial, stub.addr())
 
 	_, _, err := r.Resolve(t.Context(), "first.example.com")
 	require.NoError(t, err)
+	require.Equal(t, dnsTransportTCP, dnsTransport(r.transport.Load()))
 
 	// Whatever the first lookup spent finding out, the second one asks over TCP alone
-	probed := stub.udpQueries.Load()
-	require.Positive(t, probed)
-
 	_, ip, err := r.Resolve(t.Context(), "second.example.com")
 	require.NoError(t, err)
 	assert.Equal(t, "203.0.113.13", ip.String())
 
-	assert.Equal(t, probed, stub.udpQueries.Load(), "expected no further UDP probes once the transport was known")
+	assert.Equal(t, int32(probes), stub.udpQueries.Load(), "expected no further UDP probes once the transport was known")
 }
 
 // TestRemoteDNSResolverRetriesTruncatedOverTCP verifies that an answer too large for a datagram is asked for again over TCP, rather than being returned half-empty
