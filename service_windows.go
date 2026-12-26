@@ -116,7 +116,8 @@ func installService() error {
 	_, _, err = resolveProxyAuth(opts)
 	if err == nil && strings.HasPrefix(opts.Tailcat, "@") {
 		_, err = readTailcatTokenFile(strings.TrimPrefix(opts.Tailcat, "@"))
-	} else if err != nil {
+	}
+	if err != nil {
 		return fmt.Errorf("%w (the state directory '%s' exists now, and only administrators can write to it: put the file there from this terminal, then run install-service again)", err, stateDir)
 	}
 
@@ -303,7 +304,8 @@ func openNoFollow(path string, access uint32) (windows.Handle, error) {
 	err = windows.GetFileInformationByHandle(h, &info)
 	if err == nil && info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
 		err = errors.New("it is a link")
-	} else if err != nil {
+	}
+	if err != nil {
 		_ = windows.CloseHandle(h)
 		return windows.InvalidHandle, err
 	}
