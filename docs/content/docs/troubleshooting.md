@@ -37,3 +37,25 @@ weight: 80
 
 - The DNS server given to `--tailcat-dns` has to be reachable *from the exit node* and has to answer over TCP. Most resolvers do, but some LAN devices only listen on UDP
 - Try `--local-dns` to confirm the tunnel itself is working, then fix the resolver separately
+
+## Windows: `install-service` refuses `--state-dir`
+
+If `install-service` reports that `--state-dir` lets your user account in, you likely opened the folder in Windows Explorer and clicked **Continue** on the UAC prompt, which permanently adds your account to the folder's permissions.
+
+To keep your existing Tailscale state, remove your account from the folder's permissions in an administrator terminal, then run `install-service` again:
+
+```powershell
+icacls "C:\ProgramData\tailsocks" /remove "<DOMAIN\user>"
+```
+
+Replace `<DOMAIN\user>` with the account named in the error message. Alternatively, delete the folder (or pass a new `--state-dir`) to start fresh with a new Tailscale login. Avoid opening `--state-dir` in Windows Explorer.
+
+## Windows: Service stopped connecting or authentication expired
+
+Check the Windows Application Event Log for startup errors or a re-authentication URL:
+
+```powershell
+Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='tailsocks'} -MaxEvents 20 | Format-List TimeCreated, LevelDisplayName, Message
+```
+
+If the node's key expired, open the re-authentication URL shown in the event message in a browser and the service will reconnect automatically.

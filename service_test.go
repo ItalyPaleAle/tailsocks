@@ -144,7 +144,7 @@ func TestServiceArgsTailcatThrowawayKey(t *testing.T) {
 	}, args)
 }
 
-// TestServiceLogMessage verifies that install-service says where the logs are, and how to get the login URL when there is no log file
+// TestServiceLogMessage verifies that install-service says where the logs are, and explains Event Log fallback when there is no log file
 func TestServiceLogMessage(t *testing.T) {
 	logFile := filepath.Join("state", "tailsocks.log")
 
@@ -154,11 +154,67 @@ func TestServiceLogMessage(t *testing.T) {
 	msg := serviceLogMessage("", false)
 	assert.Contains(t, msg, "Logs are not written to a file")
 	assert.Contains(t, msg, "login URL")
+	assert.Contains(t, msg, "Windows Application Event Log")
 
 	// There is no login in tailcat mode
 	msg = serviceLogMessage("", true)
 	assert.Contains(t, msg, "Logs are not written to a file")
+	assert.Contains(t, msg, "Windows Application Event Log")
 	assert.NotContains(t, msg, "login URL")
+}
+
+// TestFormatStateDirACLError verifies that ACL errors explain the Windows Explorer UAC trap and provide concrete icacls recovery commands
+func TestFormatStateDirACLError(t *testing.T) {
+	dir := `C:\ProgramData\tailsocks`
+
+	t.Run("unexpected user account from Explorer UAC prompt", func(t *testing.T) {
+		err := formatStateDirACLError(dir, stateDirACLIssue{
+			reason:            `it lets MYPC\alice in`,
+			unexpectedAccount: `MYPC\alice`,
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `exists, but it lets MYPC\alice in`)
+		assert.Contains(t, err.Error(), "Windows Explorer")
+		assert.Contains(t, err.Error(), "UAC prompt")
+		assert.Contains(t, err.Error(), `icacls "C:\ProgramData\tailsocks" /remove "MYPC\alice"`)
+	})
+
+	t.Run("raw SID formats with leading asterisk for icacls", func(t *testing.T) {
+		err := formatStateDirACLError(dir, stateDirACLIssue{
+			reason:            "it lets S-1-5-21-123-456-789-1001 in",
+			unexpectedAccount: "S-1-5-21-123-456-789-1001",
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `/remove "*S-1-5-21-123-456-789-1001"`)
+	})
+
+	t.Run("unexpected owner", func(t *testing.T) {
+		err := formatStateDirACLError(dir, stateDirACLIssue{
+			reason:          `it belongs to MYPC\alice`,
+			unexpectedOwner: `MYPC\alice`,
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `exists, but it belongs to MYPC\alice`)
+		assert.Contains(t, err.Error(), `/setowner "*S-1-5-32-544"`)
+	})
+
+	t.Run("null DACL resets permissions", func(t *testing.T) {
+		err := formatStateDirACLError(dir, stateDirACLIssue{
+			reason: "it lets everyone in",
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "exists, but it lets everyone in")
+		assert.Contains(t, err.Error(), "/inheritance:r /grant:r")
+	})
+
+	t.Run("underlying read error preserved", func(t *testing.T) {
+		cause := os.ErrPermission
+		err := formatStateDirACLError(dir, stateDirACLIssue{
+			reason: "its permissions cannot be read",
+			cause:  cause,
+		})
+		require.ErrorIs(t, err, cause)
+	})
 }
 
 // TestServiceArgsRejects verifies what install-service refuses: values a service cannot get when it starts, secrets that would be saved in its configuration, and files outside the state directory

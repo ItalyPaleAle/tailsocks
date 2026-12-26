@@ -149,6 +149,8 @@ try {
     foreach ($part in @($exe, "--state-dir=$stateDir", "--log-file=$logFile", "--auth-password=@$passwordFile")) {
         Assert-True ($service.PathName.Contains($part)) "Expected the command line of the service to contain '$part', but it is: $($service.PathName)"
     }
+    Assert-True (-not $service.PathName.Contains('--startup-pipe')) "Expected the permanent command line of the service not to contain --startup-pipe, but it is: $($service.PathName)"
+    Assert-True (Test-Path -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\$serviceName") 'Expected the Windows Event Log source to be registered'
 
     # The service manager reports the service as running before the proxy starts, so look for signs that it got further and stayed up
     Wait-Until 'the service writes to its log file' {
@@ -176,6 +178,7 @@ try {
 
     Assert-Succeeds @('uninstall-service') "Stopped and removed the $serviceName service"
     Wait-Removed $processId
+    Assert-True (-not (Test-Path -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\$serviceName")) 'Expected the Windows Event Log source to be removed'
     Assert-True (Test-Path -LiteralPath $passwordFile) 'Expected the state directory to be kept after uninstalling'
     Assert-Refused @('uninstall-service') 'service is not installed'
 

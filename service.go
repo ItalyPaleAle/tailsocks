@@ -53,7 +53,7 @@ func serviceArgs(userArgs []string, opts *Options) (args []string, logFile strin
 
 	// The arguments are saved in the configuration of the service, which every user of the machine can read
 	if strings.TrimSpace(opts.AuthKey) != "" {
-		return nil, "", errors.New("--authkey would be saved in the configuration of the service, which every user of the machine can read: leave it out, and log in with the URL the service writes to its --log-file")
+		return nil, "", errors.New("--authkey would be saved in the configuration of the service, which every user of the machine can read: leave it out, and log in interactively using the URL install-service prints (or the Windows Event Log)")
 	}
 	if password != "" && !strings.HasPrefix(password, "@") {
 		return nil, "", errors.New("--auth-password with the password itself would be saved in the configuration of the service, which every user of the machine can read: put it in a file inside --state-dir and use '@path/to/file' instead")
@@ -62,11 +62,11 @@ func serviceArgs(userArgs []string, opts *Options) (args []string, logFile strin
 	// The service does not run as this user, so it gets neither the environment of this terminal nor this home folder
 	// Without these refusals the service would ignore the auth key and wait for a login, or keep failing to find the OAuth2 credentials
 	if opts.OAuth2 {
-		return nil, "", errors.New("--oauth2 reads its credentials from the home folder of the user or from environment variables, which the service does not get: leave it out, and log in with the URL the service writes to its --log-file")
+		return nil, "", errors.New("--oauth2 reads its credentials from the home folder of the user or from environment variables, which the service does not get: leave it out, and log in interactively using the URL install-service prints (or the Windows Event Log)")
 	}
 	for _, name := range []string{"TS_AUTHKEY", "TS_AUTH_KEY"} {
 		if strings.TrimSpace(os.Getenv(name)) != "" {
-			return nil, "", fmt.Errorf("%s is set, but the service does not get the environment of this terminal, so it would not use it: clear it, and log in with the URL the service writes to its --log-file", name)
+			return nil, "", fmt.Errorf("%s is set, but the service does not get the environment of this terminal, so it would not use it: clear it, and log in interactively using the URL install-service prints (or the Windows Event Log)", name)
 		}
 	}
 
@@ -126,15 +126,80 @@ func serviceArgs(userArgs []string, opts *Options) (args []string, logFile strin
 }
 
 // serviceLogMessage returns what install-service prints about the logs of the service
-// The log file is the only place where a service shows its login URL, so without one the message says how to get it
 func serviceLogMessage(logFile string, tailcatMode bool) string {
 	switch {
 	case logFile != "":
 		return "Logs are written to " + logFile
 	case tailcatMode:
-		return "Logs are not written to a file, because --log-file is not set"
+		return fmt.Sprintf("Logs are not written to a file, because --log-file is not set (startup errors are written to the Windows Application Event Log under source '%s')", serviceEventLogSource)
 	default:
-		return "Logs are not written to a file, because --log-file is not set: if this node is not logged in yet, remove the service and install it again with --log-file to get the login URL"
+		return fmt.Sprintf("Logs are not written to a file, because --log-file is not set (login URLs, auth expiration notices, and startup errors are written to the Windows Application Event Log under source '%s')", serviceEventLogSource)
+	}
+}
+
+// stateDirACLIssue describes why an existing Windows --state-dir failed the strict Administrators/SYSTEM ACL check
+type stateDirACLIssue struct {
+	// Reason phrase fitting into "the state directory '<dir>' exists, but <Reason>, so the service cannot trust it"
+	reason string
+
+	// Set when a non-admin account has an allow ACE on the state directory (commonly caused by Windows Explorer's UAC prompt)
+	unexpectedAccount string
+
+	// Set when the folder owner is neither Administrators nor SYSTEM
+	unexpectedOwner string
+
+	// Underlying error when reading permissions failed
+	cause error
+}
+
+// formatICACLSAccount formats an account name or raw SID for icacls commands
+// icacls requires a leading '*' before raw SIDs (e.g. "*S-1-5-21-..."), whereas domain\user names are passed directly
+func formatICACLSAccount(account string) string {
+	if strings.HasPrefix(account, "S-1-") {
+		return "*" + account
+	}
+
+	return account
+}
+
+// formatStateDirACLError builds a clear, actionable error when an existing Windows --state-dir has unsafe permissions
+func formatStateDirACLError(dir string, issue stateDirACLIssue) error {
+	switch {
+	case issue.unexpectedAccount != "":
+		icaclsTarget := formatICACLSAccount(issue.unexpectedAccount)
+		return fmt.Errorf(
+			"the state directory '%s' exists, but %s, so the service cannot trust it.\n"+
+				"This commonly happens after opening the folder in Windows Explorer and clicking Continue on the UAC prompt, which permanently adds your user account to the folder's ACL.\n"+
+				"To keep your existing Tailscale state, remove that entry from an administrator terminal and try again:\n"+
+				"  icacls \"%s\" /remove \"%s\"\n"+
+				"Or remove the directory (or pass a folder that does not exist yet) to start fresh",
+			dir, issue.reason, dir, icaclsTarget,
+		)
+
+	case issue.unexpectedOwner != "":
+		return fmt.Errorf(
+			"the state directory '%s' exists, but %s, so the service cannot trust it.\n"+
+				"This can happen if the folder was created outside install-service or its ownership was changed in Windows Explorer.\n"+
+				"To keep your existing Tailscale state, restore Administrators ownership from an administrator terminal and try again:\n"+
+				"  icacls \"%s\" /setowner \"*S-1-5-32-544\"\n"+
+				"Or remove the directory (or pass a folder that does not exist yet) to start fresh",
+			dir, issue.reason, dir,
+		)
+
+	case issue.cause != nil:
+		return fmt.Errorf(
+			"the state directory '%s' exists, but %s (%w), so the service cannot trust it: remove it, or pass a folder that does not exist yet",
+			dir, issue.reason, issue.cause,
+		)
+
+	default:
+		return fmt.Errorf(
+			"the state directory '%s' exists, but %s, so the service cannot trust it.\n"+
+				"To keep your existing Tailscale state, reset its permissions to SYSTEM and Administrators only from an administrator terminal and try again:\n"+
+				"  icacls \"%s\" /inheritance:r /grant:r \"*S-1-5-18:(OI)(CI)F\" \"*S-1-5-32-544:(OI)(CI)F\"\n"+
+				"Or remove the directory (or pass a folder that does not exist yet) to start fresh",
+			dir, issue.reason, dir,
+		)
 	}
 }
 
