@@ -281,7 +281,7 @@ On macOS, use a launchd agent: save this as `/Users/[you]/Library/LaunchAgents/c
     <string>--state-dir</string>
     <string>/Users/[you]/.tailsocks</string>
     <string>--log-file</string>
-    <string>/Users/[you]/.tailsocks/tailsocks.log</string>
+    <string>tailsocks.log</string>
   </array>
   <key>RunAtLoad</key>
   <true/>
@@ -301,7 +301,7 @@ Then load it:
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.italypaleale.tailsocks.plist
 ```
 
-Logs go to the file passed to `--log-file`, which TailSocks rotates at 10 MB. `launchd.log` only gets what is printed outside of it, such as an error in the flags or a crash. To stop TailSocks and remove it from launchd, run `launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.italypaleale.tailsocks.plist`.
+Logs go to `tailsocks.log` in the state directory, which TailSocks rotates at 10 MB. `launchd.log` only gets what is printed outside of it, such as an error in the flags or a crash. To stop TailSocks and remove it from launchd, run `launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.italypaleale.tailsocks.plist`.
 
 > launchd agents start when you log in, not when the machine boots.
 
@@ -313,7 +313,7 @@ Logs go to the file passed to `--log-file`, which TailSocks rotates at 10 MB. `l
 TailSocks can install itself as a Windows service, which runs as LocalSystem. For that reason `install-service` only accepts an executable in a folder under `C:\Program Files`, where only administrators can change it. Copy `tailsocks.exe` to a folder such as `C:\Program Files\TailSocks`, open a terminal **as administrator**, and run `install-service` followed by the flags you would use to run TailSocks normally:
 
 ```powershell
-& 'C:\Program Files\TailSocks\tailsocks.exe' install-service --exit-node home-server --state-dir C:\ProgramData\tailsocks --log-file C:\ProgramData\tailsocks\tailsocks.log
+& 'C:\Program Files\TailSocks\tailsocks.exe' install-service --exit-node home-server --state-dir C:\ProgramData\tailsocks --log-file tailsocks.log
 ```
 
 The flags are checked like in a normal run, then the service is installed and started. It starts automatically at boot (delayed, so the network is up first), and is restarted if it fails, after 5, 10, 30 and then 60 seconds.
@@ -324,7 +324,7 @@ Then log in. Until you do, the service writes the login URL to its log file ever
 Select-String -Path C:\ProgramData\tailsocks\tailsocks.log -Pattern 'go to: ' | Select-Object -Last 1
 ```
 
-`--log-file` has to be inside the state directory. Logs are written to it as JSON, and when it reaches 10 MB it is renamed to `tailsocks.log.old`, replacing the previous one.
+Pass just a file name to `--log-file`, such as `tailsocks.log`, and the file is created in the state directory. A path with a folder also works, as long as it is inside the state directory. Logs are written as JSON, and when the file reaches 10 MB it is renamed to `tailsocks.log.old`, replacing the previous one.
 
 To run the service without a log file, leave out `--log-file`. The login URL is only written to the log, so log in with `--log-file` first, then remove the service and install it again without it: the login is saved in the state directory. If the node has to log in again later, for example because its key expired, install the service with `--log-file` again. Tailscale still keeps a log buffer of its own in the state directory (`tailscaled.log1.txt` and `tailscaled.log2.txt`), which `--log-file` does not control.
 
@@ -507,7 +507,7 @@ Usage of tailsocks:
   -n, --hostname string               Tailscale node name (hostname) (default "tailsocks")
   -p, --http-addr string              HTTP proxy listen address (e.g. '127.0.0.1:5041'). Disabled when empty.
       --local-dns                     Use local DNS resolver instead of resolving DNS through the tunnel
-      --log-file string               Write logs to this file, as JSON, instead of stderr. When the file reaches 10 MB it is renamed to '<file>.old' (replacing any earlier one). No log file is written when this is not set.
+      --log-file string               Write logs to this file, as JSON, instead of stderr. A file name on its own, such as 'tailsocks.log', is created inside --state-dir. When the file reaches 10 MB it is renamed to '<file>.old' (replacing any earlier one). No log file is written when this is not set.
   -c, --login-server string           Optional control server URL (e.g. https://controlplane.tld for Headscale)
   -o, --oauth2                        Use OAuth2 credentials for authentication. When set, node is ephemeral by default.
   -a, --socks-addr string             SOCKS5 listen address. Set to an empty value to disable the SOCKS5 proxy. (default "127.0.0.1:5040")

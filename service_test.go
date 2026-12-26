@@ -88,6 +88,29 @@ func TestServiceArgsRelativePaths(t *testing.T) {
 	assert.Equal(t, wantLogFile, gotLogFile)
 }
 
+// TestServiceArgsLogFileName verifies that a log file that is just a file name goes in the state directory, wherever install-service runs
+func TestServiceArgsLogFileName(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	args, logFile, err := serviceArgsFor(t, "-x", "home-server", "--state-dir", "state", "--log-file", "tailsocks.log")
+	require.NoError(t, err)
+
+	wantLogFile := filepath.Join(dir, "state", "tailsocks.log")
+
+	assert.Equal(t, []string{
+		"-x", "home-server", "--state-dir", "state", "--log-file", "tailsocks.log",
+		"--state-dir=" + filepath.Join(dir, "state"),
+		"--log-file=" + wantLogFile,
+	}, args)
+	assert.Equal(t, wantLogFile, logFile)
+
+	// The service parses these arguments when it starts, and has to end up with the same file
+	opts, err := parseArgs(t, args...)
+	require.NoError(t, err)
+	assert.Equal(t, wantLogFile, opts.LogFile)
+}
+
 // TestServiceArgsTailcatPaths verifies that the token file and the client key of tailcat mode are made absolute
 func TestServiceArgsTailcatPaths(t *testing.T) {
 	dir := t.TempDir()
@@ -161,7 +184,7 @@ func TestServiceArgsRejects(t *testing.T) {
 			wantErr: []string{"--auth-password with the password itself", "@path/to/file"},
 		},
 		"log file outside the state directory": {
-			args:    []string{"-x", "home-server", "--state-dir", "state", "--log-file", "tailsocks.log"},
+			args:    []string{"-x", "home-server", "--state-dir", "state", "--log-file", "./tailsocks.log"},
 			wantErr: []string{"--log-file must be inside --state-dir"},
 		},
 		"password file outside the state directory": {

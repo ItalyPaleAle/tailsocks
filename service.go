@@ -86,7 +86,7 @@ func serviceArgs(userArgs []string, opts *Options) (args []string, logFile strin
 
 		// The log holds the login URL of the node, so it has to stay in the folder that install-service restricts
 		if !isInside(stateDir, logFile) {
-			return nil, "", errors.New("--log-file must be inside --state-dir, the only folder install-service restricts to administrators, because the log holds the login URL of the node")
+			return nil, "", errors.New("--log-file must be inside --state-dir, the only folder install-service restricts to administrators, because the log holds the login URL of the node: pass just a file name, such as 'tailsocks.log', to create it there")
 		}
 
 		args = append(args, "--log-file="+logFile)

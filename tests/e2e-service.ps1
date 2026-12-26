@@ -28,7 +28,8 @@ $passwordFile = Join-Path $stateDir 'password.txt'
 
 $tailnetFlags = @('--exit-node', 'e2e', '--login-server', 'http://127.0.0.1:1')
 $serviceFlags = $tailnetFlags + @('--state-dir', $stateDir, '--auth-password', "@$passwordFile")
-$logFlags = @('--log-file', $logFile)
+# Just a file name, which has to end up in the state directory
+$logFlags = @('--log-file', 'tailsocks.log')
 
 function Get-TestService {
     Get-CimInstance -ClassName Win32_Service -Filter "Name='$serviceName'"

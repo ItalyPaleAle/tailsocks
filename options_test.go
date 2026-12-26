@@ -3,6 +3,7 @@ package main
 import (
 	"io"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/spf13/pflag"
@@ -166,6 +167,48 @@ func TestParseFlagsRejectsUnexpectedArguments(t *testing.T) {
 			require.Error(t, err)
 			require.ErrorContains(t, err, `unexpected argument "`+tc.want+`"`)
 			require.ErrorContains(t, err, "must come before the flags")
+		})
+	}
+}
+
+// TestParseFlagsLogFile verifies that a file name on its own goes in the state directory, and that a path with a folder is left alone
+func TestParseFlagsLogFile(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "state")
+	absolute := filepath.Join(t.TempDir(), "tailsocks.log")
+
+	tests := map[string]struct {
+		args []string
+		want string
+	}{
+		"not set":                     {args: nil, want: ""},
+		"empty":                       {args: []string{"--log-file="}, want: ""},
+		"file name":                   {args: []string{"--state-dir", stateDir, "--log-file", "tailsocks.log"}, want: filepath.Join(stateDir, "tailsocks.log")},
+		"file name before state dir":  {args: []string{"--log-file", "tailsocks.log", "--state-dir", stateDir}, want: filepath.Join(stateDir, "tailsocks.log")},
+		"file name, default state":    {args: []string{"--log-file", "tailsocks.log"}, want: filepath.Join("tsnet-state", "tailsocks.log")},
+		"file name without extension": {args: []string{"--state-dir", stateDir, "--log-file", "log"}, want: filepath.Join(stateDir, "log")},
+		"file name with dots":         {args: []string{"--state-dir", stateDir, "--log-file", "..log"}, want: filepath.Join(stateDir, "..log")},
+		"current directory":           {args: []string{"--state-dir", stateDir, "--log-file", "./tailsocks.log"}, want: "./tailsocks.log"},
+		"parent directory":            {args: []string{"--state-dir", stateDir, "--log-file", "../tailsocks.log"}, want: "../tailsocks.log"},
+		"relative path":               {args: []string{"--state-dir", stateDir, "--log-file", "logs/tailsocks.log"}, want: "logs/tailsocks.log"},
+		"absolute path":               {args: []string{"--state-dir", stateDir, "--log-file", absolute}, want: absolute},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			opts, err := parseArgs(t, append([]string{"--exit-node", "home-server"}, tc.args...)...)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, opts.LogFile)
+		})
+	}
+}
+
+// TestParseFlagsLogFileRejectsFolders verifies that a log file that can only be a folder is refused before anything starts
+func TestParseFlagsLogFileRejectsFolders(t *testing.T) {
+	for _, logFile := range []string{".", "..", "/", "logs/", "logs/.", "logs/.."} {
+		t.Run(logFile, func(t *testing.T) {
+			_, err := parseArgs(t, "--exit-node", "home-server", "--log-file", logFile)
+			require.ErrorContains(t, err, "invalid --log-file")
+			require.ErrorContains(t, err, "expected a file, not a folder")
 		})
 	}
 }
