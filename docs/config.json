@@ -1,0 +1,23 @@
+{
+  "baseURL": "https://tailsocks.italypaleale.me/",
+  "title": "TailSocks",
+  "locale": "en-us",
+  "description": "Route traffic through a Tailscale exit node or tailcat server using a local SOCKS5 or HTTP proxy",
+  "plausibleAnalytics": true,
+  "github": {
+    "url": "https://github.com/italypaleale/tailsocks",
+    "repo": "https://github.com/italypaleale/tailsocks",
+    "branch": "main",
+    "path": "docs"
+  },
+  "theme": {
+    "scheme": "slate",
+    "iconLight": "icon-light.svg",
+    "iconDark": "icon-dark.svg",
+    "favicon": "favicon-light.svg"
+  },
+  "robots": {
+    "llmsTXT": true,
+    "disallow": []
+  }
+}

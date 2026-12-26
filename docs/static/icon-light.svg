@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
+  <title id="title">TailSocks app icon for light backgrounds</title>
+  <desc id="desc">A dark rounded square app icon with a light pixel-dot sock</desc>
+  <defs>
+    <style>.box{fill:#0d0e10}.edge{fill:none;stroke:#2b2f34;stroke-width:1.5}.dot{fill:#f4f5f6}.soft{fill:#bfc4c9}</style>
+  </defs>
+  <rect class="box" x="8" y="8" width="112" height="112" rx="16"/>
+  <rect class="edge" x="8.75" y="8.75" width="110.5" height="110.5" rx="15.25"/>
+  <g>
+    <circle class="soft" cx="38" cy="31" r="4.4"/>
+    <circle class="soft" cx="51" cy="31" r="4.4"/>
+    <circle class="soft" cx="64" cy="31" r="4.4"/>
+    <circle class="dot" cx="38" cy="44" r="4.4"/>
+    <circle class="dot" cx="64" cy="44" r="4.4"/>
+    <circle class="dot" cx="38" cy="57" r="4.4"/>
+    <circle class="dot" cx="64" cy="57" r="4.4"/>
+    <circle class="dot" cx="38" cy="70" r="4.4"/>
+    <circle class="dot" cx="64" cy="70" r="4.4"/>
+    <circle class="dot" cx="77" cy="70" r="4.4"/>
+    <circle class="soft" cx="38" cy="83" r="4.4"/>
+    <circle class="dot" cx="90" cy="83" r="4.4"/>
+    <circle class="dot" cx="51" cy="96" r="4.4"/>
+    <circle class="dot" cx="64" cy="96" r="4.4"/>
+    <circle class="soft" cx="77" cy="96" r="4.4"/>
+  </g>
+</svg>
