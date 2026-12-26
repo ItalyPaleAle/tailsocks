@@ -15,7 +15,7 @@ Usage of tailsocks:
   -n, --hostname string               Tailscale node name (hostname) (default "tailsocks")
   -p, --http-addr string              HTTP proxy listen address (e.g. '127.0.0.1:5041'). Disabled when empty.
       --local-dns                     Use local DNS resolver instead of resolving DNS through the tunnel
-      --log-file string               Write logs to this file, as JSON, instead of stderr. When the file reaches 10 MB it is renamed to '<file>.old' (replacing any earlier one).
+      --log-file string               Write logs to this file, as JSON, instead of stderr. A file name on its own, such as 'tailsocks.log', is created inside --state-dir. When the file reaches 10 MB it is renamed to '<file>.old' (replacing any earlier one).
   -c, --login-server string           Optional control server URL (e.g. https://controlplane.tld for Headscale)
   -o, --oauth2                        Use OAuth2 credentials for authentication. When set, node is ephemeral by default.
   -a, --socks-addr string             SOCKS5 listen address. Set to an empty value to disable the SOCKS5 proxy. (default "127.0.0.1:5040")
