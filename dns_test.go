@@ -505,7 +505,7 @@ func TestRemoteDNSResolverNoAnswer(t *testing.T) {
 	_, ip, err := r.Resolve(t.Context(), "missing.example.com")
 	require.Error(t, err)
 	assert.Nil(t, ip)
-	assert.Contains(t, err.Error(), "no addresses found")
+	assert.ErrorContains(t, err, "no addresses found")
 }
 
 // TestRemoteDNSResolverRejectsMismatchedID verifies that a response answering a different question is not accepted
@@ -527,7 +527,8 @@ func TestRemoteDNSResolverUnreachableServer(t *testing.T) {
 	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	addr := ln.Addr().String()
-	require.NoError(t, ln.Close())
+	err = ln.Close()
+	require.NoError(t, err)
 
 	r := NewRemoteDNSResolver(directDial, addr)
 
@@ -536,7 +537,7 @@ func TestRemoteDNSResolverUnreachableServer(t *testing.T) {
 
 	_, _, err = r.Resolve(ctx, "example.com")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "through the tunnel")
+	assert.ErrorContains(t, err, "through the tunnel")
 }
 
 // TestReadDNSMessageRejectsOversized verifies that a server claiming an absurd response length is refused before the read
@@ -546,7 +547,7 @@ func TestReadDNSMessageRejectsOversized(t *testing.T) {
 
 	_, err := readDNSMessage(io.MultiReader(bytesReader(buf[:]), zeroReader{}))
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "too large")
+	assert.ErrorContains(t, err, "too large")
 }
 
 // TestRemoteDNSResolverIDN verifies that an internationalized name is asked for in its punycode form, since raw UTF-8 in the
