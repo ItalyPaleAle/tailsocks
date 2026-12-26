@@ -321,7 +321,7 @@ func warnIfNonLoopbackAddr(kind string, addr string, authenticated bool) {
 	}
 }
 
-// exitNodeClient is the part of *local.Client that setExitNodePrefs uses, so tests can stand in for the Tailscale daemon
+// exitNodeClient is the part of *local.Client that setExitNodePrefs uses
 type exitNodeClient interface {
 	GetPrefs(ctx context.Context) (*ipn.Prefs, error)
 	Status(ctx context.Context) (*ipnstate.Status, error)
