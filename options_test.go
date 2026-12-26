@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/spf13/pflag"
@@ -215,6 +216,10 @@ func TestParseFlagsLogFileRejectsFolders(t *testing.T) {
 
 // TestResolveLogFileWindows verifies the paths that only mean something on Windows: backslashes, drive letters and device names
 func TestResolveLogFileWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("backslashes, drive letters and device names are ordinary file names outside of Windows")
+	}
+
 	stateDir := `C:\ProgramData\tailsocks`
 
 	tests := map[string]string{
