@@ -46,7 +46,8 @@ func TestRunReturnsStartupErrors(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			require.ErrorContains(t, run(t.Context(), &tc.opts), tc.wantErr)
+			err := run(t.Context(), &tc.opts)
+			require.ErrorContains(t, err, tc.wantErr)
 		})
 	}
 }

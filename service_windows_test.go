@@ -18,40 +18,56 @@ func TestCheckStateDir(t *testing.T) {
 	dir := t.TempDir()
 
 	// A folder that does not exist yet, an empty one, and one that only holds files, such as a password file, are all accepted
-	require.NoError(t, checkStateDir(filepath.Join(dir, "missing")))
+	err := checkStateDir(filepath.Join(dir, "missing"))
+	require.NoError(t, err)
 
 	empty := filepath.Join(dir, "empty")
-	require.NoError(t, os.Mkdir(empty, 0o700))
-	require.NoError(t, checkStateDir(empty))
+	err = os.Mkdir(empty, 0o700)
+	require.NoError(t, err)
+	err = checkStateDir(empty)
+	require.NoError(t, err)
 
 	files := filepath.Join(dir, "files")
-	require.NoError(t, os.Mkdir(files, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(files, "password.txt"), nil, 0o600))
-	require.NoError(t, checkStateDir(files))
+	err = os.Mkdir(files, 0o700)
+	require.NoError(t, err)
+	err = os.WriteFile(filepath.Join(files, "password.txt"), nil, 0o600)
+	require.NoError(t, err)
+	err = checkStateDir(files)
+	require.NoError(t, err)
 
 	// Without the state of an earlier run, a folder inside is refused, since the whole tree under it would be locked
 	tree := filepath.Join(dir, "tree")
-	require.NoError(t, os.MkdirAll(filepath.Join(tree, "sub"), 0o700))
-	require.ErrorContains(t, checkStateDir(tree), "holds the folder 'sub', but no tailscaled.state")
+	err = os.MkdirAll(filepath.Join(tree, "sub"), 0o700)
+	require.NoError(t, err)
+	err = checkStateDir(tree)
+	require.ErrorContains(t, err, "holds the folder 'sub', but no tailscaled.state")
 
 	// The state directory of an earlier run is accepted with the folders that tsnet creates next to its state
 	used := filepath.Join(dir, "used")
-	require.NoError(t, os.MkdirAll(filepath.Join(used, "certs"), 0o700))
-	require.NoError(t, os.MkdirAll(filepath.Join(used, "profile-data"), 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(used, tsnetStateFile), nil, 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(used, "certs", "node.crt"), nil, 0o600))
-	require.NoError(t, checkStateDir(used))
+	err = os.MkdirAll(filepath.Join(used, "certs"), 0o700)
+	require.NoError(t, err)
+	err = os.MkdirAll(filepath.Join(used, "profile-data"), 0o700)
+	require.NoError(t, err)
+	err = os.WriteFile(filepath.Join(used, tsnetStateFile), nil, 0o600)
+	require.NoError(t, err)
+	err = os.WriteFile(filepath.Join(used, "certs", "node.crt"), nil, 0o600)
+	require.NoError(t, err)
+	err = checkStateDir(used)
+	require.NoError(t, err)
 
 	// A link is refused as the state directory, and anywhere inside it
 	junction := filepath.Join(dir, "junction")
 	createJunction(t, junction, empty)
-	require.ErrorContains(t, checkStateDir(junction), "is a link or a file")
+	err = checkStateDir(junction)
+	require.ErrorContains(t, err, "is a link or a file")
 
 	createJunction(t, filepath.Join(files, "linked"), empty)
-	require.ErrorContains(t, checkStateDir(files), "holds 'linked', which is a link")
+	err = checkStateDir(files)
+	require.ErrorContains(t, err, "holds 'linked', which is a link")
 
 	createJunction(t, filepath.Join(used, "certs", "linked"), empty)
-	require.ErrorContains(t, checkStateDir(used), "holds '"+filepath.Join("certs", "linked")+"', which is a link")
+	err = checkStateDir(used)
+	require.ErrorContains(t, err, "holds '"+filepath.Join("certs", "linked")+"', which is a link")
 }
 
 // createJunction creates a directory junction, which unlike a symbolic link does not need an elevated process
@@ -67,11 +83,15 @@ func TestCheckStateDirLocation(t *testing.T) {
 	programData, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, 0)
 	require.NoError(t, err)
 
-	require.NoError(t, checkStateDirLocation(filepath.Join(programData, "tailsocks")))
-	require.NoError(t, checkStateDirLocation(strings.ToUpper(filepath.Join(programData, "tailsocks"))))
+	err = checkStateDirLocation(filepath.Join(programData, "tailsocks"))
+	require.NoError(t, err)
+
+	err = checkStateDirLocation(strings.ToUpper(filepath.Join(programData, "tailsocks")))
+	require.NoError(t, err)
 
 	for _, dir := range []string{programData, filepath.Join(programData, "tailsocks", "state"), t.TempDir()} {
-		require.ErrorContains(t, checkStateDirLocation(dir), "right inside", dir)
+		err = checkStateDirLocation(dir)
+		require.ErrorContains(t, err, "right inside", dir)
 	}
 }
 
@@ -80,33 +100,40 @@ func TestCheckStateDirLocation(t *testing.T) {
 func TestOpenNoFollow(t *testing.T) {
 	parent := t.TempDir()
 	dir := filepath.Join(parent, "state")
-	require.NoError(t, os.Mkdir(dir, 0o700))
+	err := os.Mkdir(dir, 0o700)
+	require.NoError(t, err)
 
 	junction := filepath.Join(parent, "junction")
 	createJunction(t, junction, dir)
 
-	_, err := openNoFollow(junction, windows.FILE_LIST_DIRECTORY)
+	_, err = openNoFollow(junction, windows.FILE_LIST_DIRECTORY)
 	require.ErrorContains(t, err, "it is a link")
 
 	h, err := openNoFollow(dir, windows.FILE_LIST_DIRECTORY)
 	require.NoError(t, err)
 
 	moved := filepath.Join(parent, "moved")
-	require.Error(t, os.Rename(dir, moved))
+	err = os.Rename(dir, moved)
+	require.Error(t, err)
 
-	require.NoError(t, windows.CloseHandle(h))
-	require.NoError(t, os.Rename(dir, moved))
+	err = windows.CloseHandle(h)
+	require.NoError(t, err)
+
+	err = os.Rename(dir, moved)
+	require.NoError(t, err)
 }
 
 // TestLockStateDirRefusesUnlocked verifies that a state directory that exists, but that install-service did not create, is refused and left as it was
 // Others may still hold a handle to it, and a handle keeps the access it was opened with after the permissions change
 func TestLockStateDirRefusesUnlocked(t *testing.T) {
 	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, tsnetStateFile), nil, 0o600))
+	err := os.WriteFile(filepath.Join(dir, tsnetStateFile), nil, 0o600)
+	require.NoError(t, err)
 
 	before := securityOf(t, dir)
 
-	require.ErrorContains(t, lockStateDir(dir), "exists, but")
+	err = lockStateDir(dir)
+	require.ErrorContains(t, err, "exists, but")
 	assert.Equal(t, before, securityOf(t, dir))
 }
 
@@ -119,20 +146,24 @@ func TestLockStateDir(t *testing.T) {
 	}
 
 	dir := filepath.Join(t.TempDir(), "state")
-	require.NoError(t, lockStateDir(dir))
+	err := lockStateDir(dir)
+	require.NoError(t, err)
 
 	// The directory has a protected DACL of its own from the moment it exists
 	assert.Contains(t, assertLocked(t, dir, false), "D:P")
 
 	stateFile := filepath.Join(dir, tsnetStateFile)
-	require.NoError(t, os.WriteFile(stateFile, nil, 0o600))
+	err = os.WriteFile(stateFile, nil, 0o600)
+	require.NoError(t, err)
 
 	// tsnet keeps folders of its own next to its state, such as certs
 	certsDir := filepath.Join(dir, "certs")
-	require.NoError(t, os.Mkdir(certsDir, 0o700))
+	err = os.Mkdir(certsDir, 0o700)
+	require.NoError(t, err)
 
 	certFile := filepath.Join(certsDir, "node.crt")
-	require.NoError(t, os.WriteFile(certFile, nil, 0o600))
+	err = os.WriteFile(certFile, nil, 0o600)
+	require.NoError(t, err)
 
 	// What was added starts out owned by the administrator who added it, with an explicit grant for every user
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
@@ -154,7 +185,8 @@ func TestLockStateDir(t *testing.T) {
 		require.Contains(t, before, ";;;BU)")
 	}
 
-	require.NoError(t, lockStateDir(dir))
+	err = lockStateDir(dir)
+	require.NoError(t, err)
 
 	// The directory keeps its protected DACL, while everything inside it only inherits
 	assert.Contains(t, assertLocked(t, dir, false), "D:P")

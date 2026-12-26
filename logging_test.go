@@ -84,7 +84,8 @@ func TestRotatingFileStaysUnderLimit(t *testing.T) {
 // TestRotatingFileCountsExistingContent verifies that what an earlier run left in the file counts towards the limit
 func TestRotatingFileCountsExistingContent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "test.log")
-	require.NoError(t, os.WriteFile(path, []byte("earlier\n"), 0o600))
+	err := os.WriteFile(path, []byte("earlier\n"), 0o600)
+	require.NoError(t, err)
 
 	r, err := newRotatingFile(path, 10)
 	require.NoError(t, err)
@@ -126,11 +127,12 @@ func TestNewRotatingFileCreatesDirectory(t *testing.T) {
 func TestNewRotatingFileError(t *testing.T) {
 	// A directory cannot be created under a file
 	blocker := filepath.Join(t.TempDir(), "blocker")
-	require.NoError(t, os.WriteFile(blocker, nil, 0o600))
+	err := os.WriteFile(blocker, nil, 0o600)
+	require.NoError(t, err)
 
 	path := filepath.Join(blocker, "test.log")
 
-	_, err := newRotatingFile(path, logFileMaxSize)
+	_, err = newRotatingFile(path, logFileMaxSize)
 	require.Error(t, err)
 	require.ErrorContains(t, err, "log file")
 	require.ErrorContains(t, err, path)
@@ -210,7 +212,8 @@ func TestNewLogfWritesLine(t *testing.T) {
 	newLogf(t.Context(), logger.With(slog.String("scope", "tailcat")), slog.LevelDebug, false)("connected to %s in %d ms", "relay", 12)
 
 	var record map[string]any
-	require.NoError(t, json.Unmarshal(buf.Bytes(), &record))
+	err := json.Unmarshal(buf.Bytes(), &record)
+	require.NoError(t, err)
 	assert.Equal(t, "DEBUG", record["level"])
 	assert.Equal(t, "connected to relay in 12 ms", record["msg"])
 	assert.Equal(t, "tailcat", record["scope"])

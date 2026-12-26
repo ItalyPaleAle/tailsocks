@@ -134,7 +134,8 @@ func runTailcatServer(t *testing.T, reg *tailcfg.DERPRegion, forwardUDP bool) ta
 		}
 	}
 
-	require.NoError(t, srv.Start())
+	err := srv.Start()
+	require.NoError(t, err)
 	t.Cleanup(func() { _ = srv.Close() })
 
 	return srv.TailcatAddr()
@@ -164,7 +165,8 @@ func TestTailcatEndToEnd(t *testing.T) {
 
 	// Pass the token through a file, which also covers the "@path" form
 	tokenPath := filepath.Join(t.TempDir(), "token")
-	require.NoError(t, os.WriteFile(tokenPath, []byte(token), 0o600))
+	err := os.WriteFile(tokenPath, []byte(token), 0o600)
+	require.NoError(t, err)
 
 	stateDir := t.TempDir()
 	opts := &Options{
@@ -335,14 +337,15 @@ func TestTailcatRejectsUnknownClient(t *testing.T) {
 	var allow tailcat.KeySet
 	allow.Add(key.NewNode().Public())
 	srv.AllowClient = allow.Contains
-	require.NoError(t, srv.Start())
+	err := srv.Start()
+	require.NoError(t, err)
 	t.Cleanup(func() { _ = srv.Close() })
 
 	// A short deadline: a disallowed client is never answered, so this can only end in a timeout
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 
-	_, err := setupTailcat(ctx, &Options{
+	_, err = setupTailcat(ctx, &Options{
 		Tailcat:    string(srv.TailcatAddr()),
 		StateDir:   t.TempDir(),
 		TailcatDNS: "127.0.0.1:53",

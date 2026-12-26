@@ -35,7 +35,8 @@ func TestLoadTailcatTokenLiteral(t *testing.T) {
 func TestLoadTailcatTokenFromFile(t *testing.T) {
 	token := testToken(t)
 	path := filepath.Join(t.TempDir(), "token")
-	require.NoError(t, os.WriteFile(path, []byte(token+"\n"), 0o600))
+	err := os.WriteFile(path, []byte(token+"\n"), 0o600)
+	require.NoError(t, err)
 
 	blob, err := loadTailcatToken(t.Context(), "@"+path)
 	require.NoError(t, err)
@@ -114,7 +115,8 @@ func TestTailcatKeyUsesTailcatFormat(t *testing.T) {
 	require.NoError(t, err)
 
 	var stored tailcat.PrivateKey
-	require.NoError(t, json.Unmarshal(read, &stored))
+	err = json.Unmarshal(read, &stored)
+	require.NoError(t, err)
 	assert.Equal(t, priv.Public().String(), stored.Private.Public().String())
 }
 
@@ -153,9 +155,10 @@ func TestTailcatKeyEphemeral(t *testing.T) {
 func TestTailcatKeyRejectsGarbage(t *testing.T) {
 	stateDir := t.TempDir()
 	path := filepath.Join(stateDir, tailcatKeyFileName)
-	require.NoError(t, os.WriteFile(path, []byte("not json"), 0o600))
+	err := os.WriteFile(path, []byte("not json"), 0o600)
+	require.NoError(t, err)
 
-	_, _, err := loadOrCreateTailcatKey(stateDir, "")
+	_, _, err = loadOrCreateTailcatKey(stateDir, "")
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "failed to parse")
 }
