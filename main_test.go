@@ -8,6 +8,7 @@ import (
 	"log"
 	"log/slog"
 	"net/netip"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -243,4 +244,79 @@ func TestSetExitNodePrefsStopsWhenCanceled(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	assert.NotContains(t, err.Error(), "timed out")
 	assert.Empty(t, client.edits)
+}
+
+func TestNewServiceConfig(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "state")
+
+	t.Run("tailnet mode", func(t *testing.T) {
+		opts, err := parseArgs(t,
+			"-x", "home-server", "-s", "state", "--log-file", "tailsocks.log", "--auth-password", "@state/password.txt", "--authkey", "tskey-auth-secret",
+			"--state-dir="+stateDir, "--log-file="+filepath.Join(stateDir, "tailsocks.log"), "--auth-password=@"+filepath.Join(stateDir, "password.txt"),
+		)
+		require.NoError(t, err)
+
+		cfg := newServiceConfig(opts)
+		assert.Equal(t, stateDir, cfg.StateDir)
+		assert.Equal(t, filepath.Join(stateDir, "tailsocks.log"), cfg.LogFile)
+		assert.Equal(t, "@"+filepath.Join(stateDir, "password.txt"), cfg.AuthPassword)
+		assert.Equal(t, "tskey-auth-secret", cfg.AuthKey)
+		assert.False(t, cfg.OAuth2)
+		assert.Empty(t, cfg.Tailcat)
+	})
+
+	t.Run("oauth2", func(t *testing.T) {
+		opts, err := parseArgs(t, "-x", "home-server", "--oauth2")
+		require.NoError(t, err)
+
+		cfg := newServiceConfig(opts)
+		assert.True(t, cfg.OAuth2)
+		assert.Empty(t, cfg.AuthKey)
+	})
+
+	t.Run("tailcat mode", func(t *testing.T) {
+		opts, err := parseArgs(t, "--experimental-tailcat", "@token.txt", "--tailcat-key", "key.json")
+		require.NoError(t, err)
+
+		cfg := newServiceConfig(opts)
+		assert.Equal(t, "@token.txt", cfg.Tailcat)
+		assert.Equal(t, "key.json", cfg.TailcatKey)
+		assert.Equal(t, tailcatTokenEnvVar, cfg.TailcatTokenEnvVar)
+		assert.Empty(t, cfg.LogFile)
+	})
+}
+
+func TestNewServiceConfigChecks(t *testing.T) {
+	missing := "@" + filepath.Join(t.TempDir(), "missing.txt")
+
+	tests := map[string]struct {
+		opts         Options
+		wantFlagsErr string
+		wantFilesErr string
+	}{
+		"nothing to report":     {opts: Options{TCPForwards: []string{"127.0.0.1:8080=example.com:80"}}},
+		"invalid port forward":  {opts: Options{TCPForwards: []string{"bogus"}}, wantFlagsErr: "bogus"},
+		"missing password file": {opts: Options{AuthPassword: missing}, wantFilesErr: "failed to read --auth-password"},
+		"missing token file":    {opts: Options{Tailcat: missing}, wantFilesErr: "failed to read the tailcat token"},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			cfg := newServiceConfig(&tc.opts)
+
+			err := cfg.CheckFlags()
+			if tc.wantFlagsErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.wantFlagsErr)
+			}
+
+			err = cfg.CheckFiles()
+			if tc.wantFilesErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.wantFilesErr)
+			}
+		})
+	}
 }

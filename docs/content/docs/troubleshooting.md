@@ -37,3 +37,37 @@ weight: 80
 
 - The DNS server given to `--tailcat-dns` has to be reachable *from the exit node* and has to answer over TCP. Most resolvers do, but some LAN devices only listen on UDP
 - Try `--local-dns` to confirm the tunnel itself is working, then fix the resolver separately
+
+## Windows: warning about access to the state directory
+
+TailSocks warns when accounts other than `SYSTEM` and the administrators had access to `--state-dir`, after removing that access.
+
+- If the warning names your own account, you most likely opened the folder in Windows Explorer and clicked *Continue*. The permissions have been fixed automatically.
+- If it names `BUILTIN\Users`, you most likely created the folder yourself before running `install-service`.
+- If you don't recognize an account, it may have copied the keys of the node or changed its files. Remove the node from your tailnet, run `uninstall-service`, delete the folder, then install the service again.
+
+## Windows: `--state-dir` is refused
+
+TailSocks does not use a state directory that it can't make safe, and the error says why:
+
+- The folder belongs to another user.  
+  Any user can create a folder in `C:\ProgramData`, so check that you trust what is in it. To keep your existing Tailscale state, make the administrators its owner from an administrator terminal, then try again:
+
+  ```powershell
+  icacls "C:\ProgramData\tailsocks" /setowner "*S-1-5-32-544"
+  ```
+
+- There is a link inside the folder.  
+  Remove the link, then try again
+
+In both cases you can also delete the folder to start fresh with a new Tailscale login. When the service itself can't start, the error is in the Windows Application Event Log.
+
+## Windows: Service stopped connecting or authentication expired
+
+Check the Windows Application Event Log for startup errors or a re-authentication URL:
+
+```powershell
+Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='tailsocks'} -MaxEvents 20 | Format-List TimeCreated, LevelDisplayName, Message
+```
+
+If the node's key expired, open the re-authentication URL shown in the event message in a browser and the service will reconnect automatically.

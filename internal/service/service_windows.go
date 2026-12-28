@@ -1,18 +1,23 @@
 //go:build windows
 
-package main
+package service
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unsafe"
 
+	"github.com/italypaleale/go-kit/signals"
+	"github.com/tailscale/go-winio"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
@@ -48,22 +53,22 @@ const (
 
 // installService installs tailsocks as a Windows service, which starts at boot, and starts it
 // The flags that follow the subcommand are the ones the service runs with
-func installService() error {
-	opts := parseOptions()
+func installService(loadConfig func() *Config) error {
+	cfg := loadConfig()
 
-	args, logFile, err := serviceArgs(os.Args[1:], opts)
+	args, logFile, err := serviceArgs(os.Args[1:], cfg)
 	if err != nil {
 		return err
 	}
 
 	// Fail now on what the service would only reject when it starts, and then keep being restarted
 	// This comes before the service manager is contacted, so that a bad flag is also reported from a terminal that is not elevated
-	_, err = ParsePortForwards(opts.TCPForwards)
+	err = cfg.CheckFlags()
 	if err != nil {
 		return err
 	}
 
-	stateDir, err := filepath.Abs(opts.StateDir)
+	stateDir, err := filepath.Abs(cfg.StateDir)
 	if err != nil {
 		return fmt.Errorf("failed to resolve --state-dir: %w", err)
 	}
@@ -94,7 +99,7 @@ func installService() error {
 	}
 	defer func() { _ = m.Disconnect() }()
 
-	alreadyInstalled := fmt.Errorf("the %s service is already installed: run '%s %s' first, to be able to install it again with different flags", serviceName, filepath.Base(exePath), uninstallServiceCommand)
+	alreadyInstalled := fmt.Errorf("the %s service is already installed: run '%s %s' first, to be able to install it again with different flags", serviceName, filepath.Base(exePath), UninstallCommand)
 
 	// An existing service is looked for before anything is changed, so that a failed install leaves the state directory as it was
 	existing, err := m.OpenService(serviceName)
@@ -105,18 +110,23 @@ func installService() error {
 		return fmt.Errorf("failed to check whether the service is installed: %w", err)
 	}
 
-	// Only an elevated terminal gets this far, so a terminal that is not elevated never locks its own folder and then fails
-	err = lockStateDir(stateDir)
+	err = checkStateDir(stateDir)
 	if err != nil {
 		return err
 	}
 
+	// Only an elevated terminal gets this far, so a terminal that is not elevated never locks its own folder and then fails
+	accounts, err := lockStateDir(stateDir)
+	if err != nil {
+		return err
+	}
+	if len(accounts) > 0 {
+		slog.Warn(formatStateDirRepairWarning(stateDir, accounts))
+	}
+
 	// The files the service reads when it starts are inside the state directory, which may only exist from this point on, so they are checked last
 	// When one is missing, the state directory stays, so that the file can be written there before running install-service again
-	_, _, err = resolveProxyAuth(opts)
-	if err == nil && strings.HasPrefix(opts.Tailcat, "@") {
-		_, err = readTailcatTokenFile(strings.TrimPrefix(opts.Tailcat, "@"))
-	}
+	err = cfg.CheckFiles()
 	if err != nil {
 		return fmt.Errorf("%w (the state directory '%s' exists now, and only administrators can write to it: put the file there from this terminal, then run install-service again)", err, stateDir)
 	}
@@ -149,20 +159,60 @@ func installService() error {
 		return err
 	}
 
-	err = s.Start()
+	// Register the Event Log source so service events format cleanly
+	err = installEventLogSource(serviceName)
 	if err != nil {
-		if logFile == "" {
-			return fmt.Errorf("the service was installed, but it failed to start (it has no log file, because --log-file is not set): %w", err)
-		}
-
-		return fmt.Errorf("the service was installed, but it failed to start (the log file is '%s'): %w", logFile, err)
+		slog.Warn("Failed to register Windows Event Log source; continuing without Event Log registration", "error", err)
 	}
 
-	//nolint:forbidigo
-	fmt.Printf(
-		"Installed and started the %s service\n%s\nTo remove it, run '%s %s' from an administrator terminal\n",
-		serviceName, serviceLogMessage(logFile, opts.TailcatMode()), filepath.Base(exePath), uninstallServiceCommand,
+	// Create an ephemeral named pipe so the service can report startup status back
+	var (
+		pipeListener net.Listener
+		startArgs    []string
 	)
+	pipeName, pipeErr := generateStartupPipeName()
+	if pipeErr == nil {
+		pipeListener, pipeErr = listenStartupPipe(pipeName)
+	}
+	if pipeErr != nil {
+		slog.Warn("Failed to create startup status pipe; live startup status will not be shown", "error", pipeErr)
+	} else {
+		defer func() {
+			_ = pipeListener.Close()
+		}()
+		startArgs = []string{startupPipeArgPrefix + pipeName}
+	}
+
+	err = s.Start(startArgs...)
+	if err != nil {
+		return fmt.Errorf(
+			"the service was installed, but it failed to start (%s; check the Windows Application Event Log with: %s): %w",
+			serviceLogHint(logFile), serviceEventLogCommand(serviceName), err,
+		)
+	}
+
+	var (
+		ev      startupStatusEvent
+		waitErr error
+	)
+	if pipeListener != nil {
+		fmt.Printf("Waiting for the %s service to start (press Ctrl+C to stop waiting)…\n", serviceName) //nolint:forbidigo
+
+		sigCtx := signals.SignalContext(context.Background())
+		waitCtx, cancelWait := context.WithTimeout(sigCtx, startupWaitTimeout)
+		defer cancelWait()
+
+		ev, waitErr = waitForStartupEvent(waitCtx, pipeListener)
+	} else {
+		waitErr = pipeErr
+	}
+
+	output, err := formatInstallServiceResult(filepath.Base(exePath), logFile, cfg.Tailcat != "", ev, waitErr)
+	if err != nil {
+		return err
+	}
+
+	fmt.Print(output) //nolint:forbidigo
 
 	return nil
 }
@@ -176,7 +226,7 @@ func checkStateDirLocation(stateDir string) error {
 		return fmt.Errorf("failed to find the ProgramData folder: %w", err)
 	}
 
-	if !strings.EqualFold(filepath.Dir(stateDir), filepath.Clean(programData)) {
+	if !isRightInside(programData, stateDir) {
 		return fmt.Errorf(
 			"pass a --state-dir right inside %s, such as %s: the service runs as LocalSystem, so other users must not be able to rename any folder on the way to its state",
 			programData, filepath.Join(programData, serviceName),
@@ -186,35 +236,58 @@ func checkStateDirLocation(stateDir string) error {
 	return nil
 }
 
-// lockStateDir makes sure that the state directory, which holds the keys of the node, belongs to the administrators, and that only they and SYSTEM, which the service runs as, can open it
-// A missing directory is created with those permissions in place, so that nobody else ever gets to open it
-// An existing one is only used when it is locked like that already, by an earlier install
-// Locking a folder that someone else could open would not shut them out, since a handle they opened keeps the access it was granted
-// Every change goes through a handle that does not follow links, so that nothing can be swapped in between a check and a change
-func lockStateDir(dir string) error {
-	err := checkStateDir(dir)
+func isRightInside(parent string, dir string) bool {
+	return strings.EqualFold(filepath.Dir(dir), filepath.Clean(parent))
+}
+
+// isStateDirManaged reports whether the service manages stateDir permissions
+// Manually configured services may use another account or directory that should not be locked
+func isStateDirManaged(stateDir string) (bool, error) {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
-		return err
+		return false, fmt.Errorf("failed to find the account the service runs as: %w", err)
+	}
+	if !user.User.Sid.IsWellKnown(windows.WinLocalSystemSid) {
+		return false, nil
 	}
 
+	programData, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, 0)
+	if err != nil {
+		return false, fmt.Errorf("failed to find the ProgramData folder: %w", err)
+	}
+
+	return isRightInside(programData, stateDir), nil
+}
+
+// lockStateDir ensures dir and its contents are only accessible to Administrators and SYSTEM
+// Missing directories are created locked; existing ones with broader access are reset and the offending accounts are returned
+func lockStateDir(dir string) ([]string, error) {
+	var (
+		accounts []string
+		lockErr  error
+	)
+
+	// Enable backup and restore privileges to inspect and repair files that exclude even SYSTEM
+	err := winio.RunWithPrivileges([]string{winio.SeBackupPrivilege, winio.SeRestorePrivilege}, func() error {
+		accounts, lockErr = lockStateDirPrivileged(dir)
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to get the privileges to check the permissions of the state directory '%s': %w", dir, err)
+	}
+
+	return accounts, lockErr
+}
+
+func lockStateDirPrivileged(dir string) ([]string, error) {
 	sd, err := windows.SecurityDescriptorFromString(stateDirSDDL)
 	if err != nil {
-		return fmt.Errorf("failed to build the permissions of the state directory: %w", err)
-	}
-
-	owner, _, err := sd.Owner()
-	if err != nil {
-		return fmt.Errorf("failed to build the permissions of the state directory: %w", err)
-	}
-
-	dacl, _, err := sd.DACL()
-	if err != nil {
-		return fmt.Errorf("failed to build the permissions of the state directory: %w", err)
+		return nil, fmt.Errorf("failed to build the permissions of the state directory: %w", err)
 	}
 
 	name, err := windows.UTF16PtrFromString(dir)
 	if err != nil {
-		return fmt.Errorf("invalid state directory '%s': %w", dir, err)
+		return nil, fmt.Errorf("invalid state directory '%s': %w", dir, err)
 	}
 
 	// A directory that exists already is not created again, and the checks below decide whether it can be used
@@ -223,51 +296,61 @@ func lockStateDir(dir string) error {
 
 	err = windows.CreateDirectory(name, &sa)
 	if err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
-		return fmt.Errorf("failed to create the state directory '%s': %w", dir, err)
+		return nil, fmt.Errorf("failed to create the state directory '%s': %w", dir, err)
 	}
 
 	// The handle stays open until the files inside are done too
 	// It lists the directory without sharing delete access, which keeps the directory from being renamed in the meantime
 	root, err := openNoFollow(dir, windows.FILE_LIST_DIRECTORY)
 	if err != nil {
-		return fmt.Errorf("the state directory '%s': %w", dir, err)
+		return nil, fmt.Errorf("the state directory '%s': %w", dir, err)
 	}
 	defer func() {
 		_ = windows.CloseHandle(root)
 	}()
 
-	err = checkOnlyAdmins(root)
+	// Refuse directories owned by non-admin accounts since any local user can pre-create folders in C:\ProgramData
+	owner, _, err := otherAccounts(root)
 	if err != nil {
-		return fmt.Errorf("the state directory '%s' exists, but %w, so the service cannot trust it: remove it, or pass a folder that does not exist yet", dir, err)
+		return nil, fmt.Errorf("failed to check the permissions of the state directory '%s': %w", dir, err)
+	}
+	if owner != "" {
+		return nil, formatStateDirOwnerError(dir, owner)
 	}
 
-	// Setting the permissions again puts them back exactly as they should be, for the files inside to inherit
-	err = windows.SetSecurityInfo(root, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, owner, nil, dacl, nil)
+	accounts, err := findOtherAccounts(dir)
 	if err != nil {
-		return fmt.Errorf("failed to restrict the permissions of the state directory '%s': %w", dir, err)
+		return nil, fmt.Errorf("failed to check the permissions of the state directory '%s': %w", dir, err)
+	}
+	if len(accounts) == 0 {
+		return nil, nil
 	}
 
-	// Files that an administrator put in the directory lose any permission of their own, and keep only what they inherit from it
-	// The DACL is empty rather than missing, since a missing DACL would let everyone in
-	childSD, err := windows.SecurityDescriptorFromString("D:")
+	err = resetStateDir(dir, root, sd)
 	if err != nil {
-		return fmt.Errorf("failed to build the permissions of the state directory: %w", err)
+		return nil, formatStateDirRepairError(dir, accounts, err)
 	}
 
-	childDACL, _, err := childSD.DACL()
+	// Re-verify the resulting permissions
+	remaining, err := findOtherAccounts(dir)
+	if err == nil && len(remaining) > 0 {
+		err = fmt.Errorf("these accounts still have access: %s", strings.Join(remaining, ", "))
+	}
 	if err != nil {
-		return fmt.Errorf("failed to build the permissions of the state directory: %w", err)
+		return nil, formatStateDirRepairError(dir, accounts, err)
 	}
 
-	err = filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {
+	return accounts, nil
+}
+
+// findOtherAccounts returns non-admin accounts with access to dir or its contents, failing if any link is found
+func findOtherAccounts(dir string) ([]string, error) {
+	var accounts []string
+	err := filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if path == dir {
-			return nil
-		}
 
-		// Only the administrators can change what is in the directory by now, so this handle does not need to keep anything from being renamed
 		h, err := openNoFollow(path, 0)
 		if err != nil {
 			return fmt.Errorf("'%s': %w", path, err)
@@ -276,22 +359,131 @@ func lockStateDir(dir string) error {
 			_ = windows.CloseHandle(h)
 		}()
 
-		err = windows.SetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.UNPROTECTED_DACL_SECURITY_INFORMATION, owner, nil, childDACL, nil)
+		owner, others, err := otherAccounts(h)
 		if err != nil {
 			return fmt.Errorf("'%s': %w", path, err)
+		}
+
+		// Owners can always modify permissions
+		if owner != "" {
+			others = append(others, owner)
+		}
+
+		for _, account := range others {
+			if !slices.Contains(accounts, account) {
+				accounts = append(accounts, account)
+			}
 		}
 
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("failed to restrict the permissions of the files in the state directory '%s': %w", dir, err)
+		return nil, err //nolint:wrapcheck // the callers add what they were doing
+	}
+
+	return accounts, nil
+}
+
+// resetStateDir applies sd to root and resets all child entries to inherit from it
+func resetStateDir(dir string, root windows.Handle, sd *windows.SECURITY_DESCRIPTOR) error {
+	owner, _, err := sd.Owner()
+	if err != nil {
+		return fmt.Errorf("failed to build the permissions of the state directory: %w", err)
+	}
+
+	// The DACL is empty rather than missing, since a missing DACL would let everyone in
+	inheritSD, err := windows.SecurityDescriptorFromString("D:")
+	if err != nil {
+		return fmt.Errorf("failed to build the permissions of the state directory: %w", err)
+	}
+
+	inheritDACL, _, err := inheritSD.DACL()
+	if err != nil {
+		return fmt.Errorf("failed to build the permissions of the state directory: %w", err)
+	}
+
+	r := &stateDirResetter{
+		lockedSD:    sd,
+		owner:       owner,
+		inheritDACL: inheritDACL,
+	}
+
+	// Lock the root directory first to prevent concurrent modifications while resetting children
+	err = r.lock(root)
+	if err != nil {
+		return err
+	}
+
+	return r.resetEntries(dir)
+}
+
+type stateDirResetter struct {
+	lockedSD    *windows.SECURITY_DESCRIPTOR
+	owner       *windows.SID
+	inheritDACL *windows.ACL
+}
+
+// lock applies lockedSD to h without propagating to children (SetSecurityInfo would follow unchecked links)
+func (r *stateDirResetter) lock(h windows.Handle) error {
+	err := windows.SetKernelObjectSecurity(h, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, r.lockedSD)
+	if err != nil {
+		return fmt.Errorf("failed to set the permissions of the folder: %w", err)
+	}
+
+	return nil
+}
+
+func (r *stateDirResetter) resetEntries(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("failed to list the folder: %w", err)
+	}
+
+	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name())
+
+		err = r.resetEntry(path, entry.IsDir())
+		if err != nil {
+			return fmt.Errorf("'%s': %w", path, err)
+		}
+	}
+
+	return nil
+}
+
+func (r *stateDirResetter) resetEntry(path string, isDir bool) error {
+	// Parent directory is already locked, so delete-sharing protection is not needed here
+	h, err := openNoFollow(path, 0)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = windows.CloseHandle(h)
+	}()
+
+	// Lock and reset children before SetSecurityInfo propagates inherited permissions
+	if isDir {
+		err = r.lock(h)
+		if err != nil {
+			return err
+		}
+
+		err = r.resetEntries(path)
+		if err != nil {
+			return err
+		}
+	}
+
+	err = windows.SetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.UNPROTECTED_DACL_SECURITY_INFORMATION, r.owner, nil, r.inheritDACL, nil)
+	if err != nil {
+		return fmt.Errorf("failed to set the permissions: %w", err)
 	}
 
 	return nil
 }
 
 // openNoFollow opens path itself, rather than what it leads to when it is a link, with the access asked for and the access to change its owner and permissions
-// It returns an error for a link or any other reparse point, since the service would follow it
+// Rejects reparse points and hard-linked files so permission changes cannot affect targets outside the state directory
 // The handle does not share delete access, which keeps path from being renamed while the handle is open, as long as access includes reading its data or listing it
 func openNoFollow(path string, access uint32) (windows.Handle, error) {
 	name, err := windows.UTF16PtrFromString(path)
@@ -306,8 +498,13 @@ func openNoFollow(path string, access uint32) (windows.Handle, error) {
 
 	var info windows.ByHandleFileInformation
 	err = windows.GetFileInformationByHandle(h, &info)
-	if err == nil && info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-		err = errors.New("it is a link")
+	switch {
+	case err != nil:
+		err = fmt.Errorf("failed to read what kind of file it is: %w", err)
+	case info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0:
+		err = errors.New("it is a link, which has to be removed first")
+	case info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 && info.NumberOfLinks > 1:
+		err = errors.New("it is a hard link to a file that also exists somewhere else, which has to be removed first")
 	}
 	if err != nil {
 		_ = windows.CloseHandle(h)
@@ -317,56 +514,54 @@ func openNoFollow(path string, access uint32) (windows.Handle, error) {
 	return h, nil
 }
 
-// checkOnlyAdmins returns an error unless what h refers to belongs to the administrators or to SYSTEM, and lets nobody else in
-func checkOnlyAdmins(h windows.Handle) error {
+// otherAccounts returns non-admin owner and trustee names for h
+func otherAccounts(h windows.Handle) (owner string, others []string, err error) {
 	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
-		return fmt.Errorf("its permissions cannot be read (%w)", err)
+		return "", nil, fmt.Errorf("failed to read its permissions: %w", err)
 	}
 
-	owner, _, err := sd.Owner()
+	ownerSID, _, err := sd.Owner()
 	if err != nil {
-		return fmt.Errorf("its owner cannot be read (%w)", err)
+		return "", nil, fmt.Errorf("failed to read its owner: %w", err)
 	}
-	if !isAdminSID(owner) {
-		return fmt.Errorf("it belongs to %s", accountName(owner))
+	if !isAdminSID(ownerSID) {
+		owner = accountName(ownerSID)
 	}
 
 	dacl, _, err := sd.DACL()
 	if err != nil {
-		return fmt.Errorf("its permissions cannot be read (%w)", err)
+		return "", nil, fmt.Errorf("failed to read its permissions: %w", err)
 	}
 
 	// A null DACL is one that lets everyone in
 	if dacl == nil {
-		return errors.New("it lets everyone in")
+		return owner, []string{"Everyone"}, nil
 	}
 
 	for i := range dacl.AceCount {
 		var ace *windows.ACCESS_ALLOWED_ACE
 		err = windows.GetAce(dacl, uint32(i), &ace)
 		if err != nil {
-			return fmt.Errorf("its permissions cannot be read (%w)", err)
+			return "", nil, fmt.Errorf("failed to read its permissions: %w", err)
 		}
 
 		switch ace.Header.AceType {
 		case windows.ACCESS_ALLOWED_ACE_TYPE:
-			// Nop
+			// The account of an ACE that allows access starts where the SidStart field is
+			sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart)) // #nosec G103 -- this is how the layout of an ACE is read, the SID is not a fixed-size field
+			if !isAdminSID(sid) {
+				others = append(others, accountName(sid))
+			}
 		case windows.ACCESS_DENIED_ACE_TYPE:
 			// An ACE that denies access only takes it away
-			continue
 		default:
-			return errors.New("its permissions include a kind of entry that install-service does not check")
-		}
-
-		// The account of an ACE that allows access starts where the SidStart field is
-		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart)) // #nosec G103 -- this is how the layout of an ACE is read, the SID is not a fixed-size field
-		if !isAdminSID(sid) {
-			return fmt.Errorf("it lets %s in", accountName(sid))
+			// Treat unexpected ACE types as unauthorized so they get reset
+			others = append(others, fmt.Sprintf("an unknown account (permission entry of type %d)", ace.Header.AceType))
 		}
 	}
 
-	return nil
+	return owner, others, nil
 }
 
 // isAdminSID reports whether sid is SYSTEM or the Administrators group
@@ -461,7 +656,7 @@ func configureRecovery(s *mgr.Service) error {
 // uninstallService stops the service, waiting for it to be done, and deletes it
 func uninstallService() error {
 	if len(os.Args) > 1 {
-		return fmt.Errorf("%s does not take any arguments", uninstallServiceCommand)
+		return fmt.Errorf("%s does not take any arguments", UninstallCommand)
 	}
 
 	m, err := connectServiceManager()
@@ -514,6 +709,11 @@ func uninstallService() error {
 		return fmt.Errorf("failed to delete the service: %w", err)
 	}
 
+	err = removeEventLogSource(serviceName)
+	if err != nil {
+		slog.Warn("Failed to remove Windows Event Log source", "error", err)
+	}
+
 	fmt.Printf("Stopped and removed the %s service\n", serviceName) //nolint:forbidigo
 
 	return nil
@@ -531,10 +731,10 @@ func connectServiceManager() (*mgr.Mgr, error) {
 	return m, nil
 }
 
-// runAsService runs the proxy as a Windows service, when the process was started by the service manager
+// Run runs the proxy as a Windows service, when the process was started by the service manager
 // It returns false, without doing anything, when the process was not
 // If true, it blocks until the service has stopped
-func runAsService(opts *Options) (bool, error) {
+func Run(cfg *Config) (bool, error) {
 	isService, err := svc.IsWindowsService()
 	if err != nil {
 		return false, fmt.Errorf("failed to detect whether the process runs as a service: %w", err)
@@ -544,7 +744,7 @@ func runAsService(opts *Options) (bool, error) {
 	}
 
 	h := &serviceHandler{
-		opts: opts,
+		cfg: cfg,
 	}
 
 	err = svc.Run(serviceName, h)
@@ -557,15 +757,38 @@ func runAsService(opts *Options) (bool, error) {
 
 // serviceHandler runs the proxy for the service manager, and relays its stop requests
 type serviceHandler struct {
-	opts *Options
+	cfg *Config
 
 	// How the proxy ended, which is nil after a stop that was asked for
 	err error
 }
 
 // Execute implements svc.Handler
-func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
+func (h *serviceHandler) Execute(args []string, requests <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
 	status <- svc.Status{State: svc.StartPending}
+
+	// Event Log is optional; defer logging any error until the logger is configured
+	evlog, evlogErr := openServiceEventLogger(serviceName)
+
+	// Connect to the ephemeral startup pipe passed by install-service, if any
+	var reporter *startupEventReporter
+	pipeName := parseStartupPipeArg(args)
+	if pipeName != "" {
+		dialCtx, cancelDial := context.WithTimeout(context.Background(), startupPipeDialTimeout)
+		conn, err := dialStartupPipe(dialCtx, pipeName)
+		cancelDial()
+		if err != nil {
+			slog.Debug("Failed to connect to install-service startup pipe", "error", err)
+		} else {
+			reporter = newStartupEventReporter(conn)
+		}
+	}
+
+	observer := &serviceLifecycleObserver{
+		reporter: reporter,
+		evlog:    evlog,
+	}
+	defer observer.Close()
 
 	// The context is canceled when the service is asked to stop, which is what makes the proxy shut down
 	ctx, cancel := context.WithCancel(context.Background())
@@ -573,7 +796,17 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, h.opts)
+		err := h.prepare(evlog)
+		if err != nil {
+			done <- err
+			return
+		}
+
+		if evlogErr != nil {
+			slog.Warn("Service events will not be written to the Windows Event Log", "error", evlogErr)
+		}
+
+		done <- h.cfg.Run(ctx, observer)
 	}()
 
 	// Say that the service is running right away rather than once the tunnel is up
@@ -597,9 +830,46 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 			}
 
 		case err := <-done:
+			observer.OnError(err)
 			return h.finish(err)
 		}
 	}
+}
+
+// prepare verifies and repairs state directory permissions before opening the log file inside it
+func (h *serviceHandler) prepare(evlog *serviceEventLogger) error {
+	stateDir, err := filepath.Abs(h.cfg.StateDir)
+	if err != nil {
+		return fmt.Errorf("failed to resolve --state-dir: %w", err)
+	}
+
+	managed, err := isStateDirManaged(stateDir)
+	if err != nil {
+		return err
+	}
+
+	var accounts []string
+	if managed {
+		accounts, err = lockStateDir(stateDir)
+		if err != nil {
+			return err
+		}
+	}
+
+	if len(accounts) > 0 {
+		evlog.LogStateDirRepaired(formatStateDirRepairWarning(stateDir, accounts))
+	}
+
+	err = h.cfg.SetLogger()
+	if err != nil {
+		return fmt.Errorf("failed to set up logging: %w", err)
+	}
+
+	if len(accounts) > 0 {
+		slog.Warn("Other accounts had access to the state directory, so its permissions were reset", "stateDir", stateDir, "accounts", accounts)
+	}
+
+	return nil
 }
 
 // finish records how the proxy ended, and returns what to report to the service manager

@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/spf13/pflag"
+
+	"github.com/italypaleale/tailsocks/internal/service"
 )
 
 // Default DNS server queried through the tailcat tunnel
@@ -89,7 +91,7 @@ func ParseFlags() (*Options, error) {
 
 	// A mistyped subcommand, or one that comes after the flags, would otherwise be ignored and start a normal run
 	if pflag.CommandLine.NArg() > 0 {
-		return nil, fmt.Errorf("unexpected argument %q: %s and %s must come before the flags", pflag.CommandLine.Arg(0), installServiceCommand, uninstallServiceCommand)
+		return nil, fmt.Errorf("unexpected argument %q: %s and %s must come before the flags", pflag.CommandLine.Arg(0), service.InstallCommand, service.UninstallCommand)
 	}
 
 	// Check if --ephemeral flag was explicitly set

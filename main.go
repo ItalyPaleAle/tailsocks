@@ -22,11 +22,14 @@ import (
 	"tailscale.com/tsnet"
 
 	"github.com/italypaleale/tailsocks/buildinfo"
+	"github.com/italypaleale/tailsocks/internal/service"
 )
 
 func main() {
 	// Parse service sub-commands before parsing the flags
-	handled, err := runServiceCommand()
+	handled, err := service.RunCommand(func() *service.Config {
+		return newServiceConfig(parseOptions())
+	})
 	if handled {
 		if err != nil {
 			kitslog.FatalError(slog.Default(), "failed to run the service command", err)
@@ -37,18 +40,19 @@ func main() {
 
 	opts := parseOptions()
 
-	err = setLogger(opts.LogFile)
-	if err != nil {
-		kitslog.FatalError(slog.Default(), "failed to set up logging", err)
-	}
-
 	// A process started by the Windows service manager has to report to it, and stops when it says so
-	handled, err = runAsService(opts)
+	// Logging is configured inside service.Run after verifying the state directory permissions
+	handled, err = service.Run(newServiceConfig(opts))
 	if err != nil {
 		kitslog.FatalError(slog.Default(), "failed to run as a service", err)
 	}
 	if handled {
 		return
+	}
+
+	err = setLogger(opts.LogFile)
+	if err != nil {
+		kitslog.FatalError(slog.Default(), "failed to set up logging", err)
 	}
 
 	ctx := signals.SignalContext(context.Background())
@@ -78,9 +82,51 @@ func parseOptions() *Options {
 	return opts
 }
 
+func newServiceConfig(opts *Options) *service.Config {
+	return &service.Config{
+		StateDir:           opts.StateDir,
+		LogFile:            opts.LogFile,
+		AuthKey:            opts.AuthKey,
+		AuthPassword:       opts.AuthPassword,
+		OAuth2:             opts.OAuth2,
+		Tailcat:            opts.Tailcat,
+		TailcatKey:         opts.TailcatKey,
+		TailcatTokenEnvVar: tailcatTokenEnvVar,
+
+		CheckFlags: func() error {
+			_, err := ParsePortForwards(opts.TCPForwards)
+			return err
+		},
+		CheckFiles: func() error {
+			_, _, err := resolveProxyAuth(opts)
+			if err != nil {
+				return err
+			}
+
+			tokenFile, ok := strings.CutPrefix(opts.Tailcat, "@")
+			if ok {
+				_, err = readTailcatTokenFile(tokenFile)
+			}
+
+			return err
+		},
+		SetLogger: func() error {
+			return setLogger(opts.LogFile)
+		},
+		Run: func(ctx context.Context, observer service.LifecycleObserver) error {
+			return runWithObserver(ctx, opts, observer)
+		},
+	}
+}
+
 // run brings up the tunnel and the proxies, and serves until ctx is canceled
 // It returns an error when the proxy fails to start, or stops serving on its own, so that whatever supervises the process restarts it
 func run(ctx context.Context, opts *Options) error {
+	return runWithObserver(ctx, opts, nil)
+}
+
+// runWithObserver runs the proxy and reports lifecycle events to observer if non-nil
+func runWithObserver(ctx context.Context, opts *Options, observer service.LifecycleObserver) error {
 	// Parse TCP port-forwarding rules early so invalid input fails before we bring up the tunnel
 	forwards, err := ParsePortForwards(opts.TCPForwards)
 	if err != nil {
@@ -98,7 +144,7 @@ func run(ctx context.Context, opts *Options) error {
 	if opts.TailcatMode() {
 		b, err = setupTailcat(ctx, opts)
 	} else {
-		b, err = setupTailnet(ctx, opts)
+		b, err = setupTailnet(ctx, opts, observer)
 	}
 	if err != nil {
 		// Being told to stop while the tunnel is still coming up, for example while it waits for a login, is not a failure
@@ -171,6 +217,10 @@ func run(ctx context.Context, opts *Options) error {
 		slog.Info("TCP port forward listening", "listen", pf.Listen, "target", pf.Target)
 	}
 
+	if observer != nil {
+		observer.OnRunning()
+	}
+
 	// Wait until either the context is canceled, or the SOCKS5 server has stopped serving
 	// When the SOCKS5 proxy is disabled socksDone is nil, and receiving from a nil channel blocks forever, so the context becomes the only way out
 	select {
@@ -190,7 +240,7 @@ type backend struct {
 }
 
 // setupTailnet brings up the tsnet backend, which joins a tailnet and routes through one of its exit nodes
-func setupTailnet(ctx context.Context, opts *Options) (*backend, error) {
+func setupTailnet(ctx context.Context, opts *Options, observer service.LifecycleObserver) (*backend, error) {
 	// Setup authentication
 	var (
 		authKey   string
@@ -228,22 +278,31 @@ func setupTailnet(ctx context.Context, opts *Options) (*backend, error) {
 		ControlURL: opts.LoginServer,
 	}
 
-	// Start tsnet by calling Up
-	_, err = s.Up(ctx)
+	// Attach the IPN bus watcher before Up so initial login URLs are not missed
+	lc, err := s.LocalClient()
 	if err != nil {
 		return nil, fmt.Errorf("failed to start tsnet: %w", err)
 	}
 
-	lc, err := s.LocalClient()
-	if err != nil {
+	watchCtx, cancelWatch := context.WithCancel(ctx)
+	watchDone := newIPNAuthMonitor(localIPNAuthClient{lc: lc}, observer).start(watchCtx)
+	closeServer := func() {
+		cancelWatch()
 		_ = s.Close()
-		return nil, fmt.Errorf("LocalClient failed: %w", err)
+		<-watchDone
+	}
+
+	// Start tsnet by calling Up
+	_, err = s.Up(ctx)
+	if err != nil {
+		closeServer()
+		return nil, fmt.Errorf("failed to start tsnet: %w", err)
 	}
 
 	// Ensure we're logged in and have status
 	st, err := lc.Status(ctx)
 	if err != nil {
-		_ = s.Close()
+		closeServer()
 		return nil, fmt.Errorf("tailscale not running/authorized: %w", err)
 	}
 	slog.Info("Tailscale is up", "dnsName", st.Self.DNSName, "tailscaleIps", st.Self.TailscaleIPs)
@@ -251,7 +310,7 @@ func setupTailnet(ctx context.Context, opts *Options) (*backend, error) {
 	// Configure exit node prefs
 	err = setExitNodePrefs(ctx, lc, opts.ExitNode, opts.AllowLAN)
 	if err != nil {
-		_ = s.Close()
+		closeServer()
 		return nil, fmt.Errorf("set exit node prefs failed: %w", err)
 	}
 	slog.Info("Configured exit node", "exitNode", opts.ExitNode, "allowLanAccess", opts.AllowLAN)
@@ -280,7 +339,7 @@ func setupTailnet(ctx context.Context, opts *Options) (*backend, error) {
 	return &backend{
 		dial:     newTunnelDialer(s, resolver),
 		resolver: resolver,
-		close:    func() { _ = s.Close() },
+		close:    closeServer,
 	}, nil
 }
 

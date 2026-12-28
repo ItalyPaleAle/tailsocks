@@ -10,6 +10,8 @@ import (
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/italypaleale/tailsocks/internal/service"
 )
 
 // parseArgs runs ParseFlags against a throwaway flag set, so each case starts from a clean slate
@@ -158,7 +160,7 @@ func TestParseFlagsRejectsUnexpectedArguments(t *testing.T) {
 		want string
 	}{
 		"mistyped subcommand":          {args: []string{"install-servce", "-x", "linode"}, want: "install-servce"},
-		"subcommand after the flags":   {args: []string{"-x", "linode", installServiceCommand}, want: installServiceCommand},
+		"subcommand after the flags":   {args: []string{"-x", "linode", service.InstallCommand}, want: service.InstallCommand},
 		"argument after the separator": {args: []string{"-x", "linode", "--", "extra"}, want: "extra"},
 	}
 
