@@ -8,7 +8,7 @@ enableRobotsTXT = true
 [module]
   [module.hugoVersion]
     extended = true
-    min = '0.164.0'
+    min = '0.173.1'
   [[module.imports]]
     path = "github.com/italypaleale/hugo-assets"
 
