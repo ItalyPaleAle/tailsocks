@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestGenerateAndValidateStartupPipeName verifies ephemeral pipe name generation and strict validation
 func TestGenerateAndValidateStartupPipeName(t *testing.T) {
 	first, err := generateStartupPipeName()
 	require.NoError(t, err)
@@ -45,7 +44,6 @@ func TestGenerateAndValidateStartupPipeName(t *testing.T) {
 	}
 }
 
-// TestParseStartupPipeArg verifies that only valid startup pipe arguments after the service name are accepted
 func TestParseStartupPipeArg(t *testing.T) {
 	validPipe, err := generateStartupPipeName()
 	require.NoError(t, err)
@@ -57,7 +55,6 @@ func TestParseStartupPipeArg(t *testing.T) {
 	assert.Equal(t, validPipe, parseStartupPipeArg([]string{"tailsocks", "--other", startupPipeArgPrefix + validPipe}))
 }
 
-// newTestLoopbackListener creates a local TCP listener to exercise startup IPC logic on every OS
 func newTestLoopbackListener(t *testing.T) net.Listener {
 	t.Helper()
 
@@ -71,7 +68,6 @@ func newTestLoopbackListener(t *testing.T) net.Listener {
 	return ln
 }
 
-// dialTestLoopback connects to ln using a bounded context
 func dialTestLoopback(t *testing.T, ln net.Listener) net.Conn {
 	t.Helper()
 
@@ -82,7 +78,6 @@ func dialTestLoopback(t *testing.T, ln net.Listener) net.Conn {
 	return conn
 }
 
-// TestStartupEventIPCRoundTrip verifies sending auth_url, running, and error events from reporter to listener
 func TestStartupEventIPCRoundTrip(t *testing.T) {
 	tests := map[string]startupStatusEvent{
 		"auth url": {
@@ -113,7 +108,7 @@ func TestStartupEventIPCRoundTrip(t *testing.T) {
 
 				reporter := newStartupEventReporter(conn)
 				reporter.report(want)
-				// A second report must be ignored without writing again or panicking
+				// Second report is a no-op
 				reporter.report(startupStatusEvent{Type: startupEventError, Error: "ignored"})
 				reporter.close()
 				errCh <- nil
@@ -132,7 +127,6 @@ func TestStartupEventIPCRoundTrip(t *testing.T) {
 	}
 }
 
-// TestWaitForStartupEventErrors verifies timeout, cancellation, EOF, and malformed payload handling
 func TestWaitForStartupEventErrors(t *testing.T) {
 	t.Run("timeout before connect", func(t *testing.T) {
 		ln := newTestLoopbackListener(t)
@@ -195,7 +189,6 @@ func TestWaitForStartupEventErrors(t *testing.T) {
 	})
 }
 
-// TestFormatInstallServiceResult verifies console output and error messages for every startup outcome
 func TestFormatInstallServiceResult(t *testing.T) {
 	t.Run("auth url printed to console", func(t *testing.T) {
 		out, err := formatInstallServiceResult("tailsocks.exe", "", false, startupStatusEvent{
@@ -272,7 +265,6 @@ func TestFormatInstallServiceResult(t *testing.T) {
 	})
 }
 
-// TestListenAndDialStartupPipe verifies that a real Windows named pipe with the SYSTEM/Administrators SDDL rejects duplicate instances and delivers startup events
 func TestListenAndDialStartupPipe(t *testing.T) {
 	pipeName, err := generateStartupPipeName()
 	require.NoError(t, err)
@@ -283,7 +275,7 @@ func TestListenAndDialStartupPipe(t *testing.T) {
 		_ = ln.Close()
 	})
 
-	// A second listener on the same pipe name must fail because the first instance is opened exclusively
+	// Duplicate listener must fail because the first instance is exclusive
 	_, err = listenStartupPipe(pipeName)
 	require.Error(t, err)
 

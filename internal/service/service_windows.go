@@ -159,13 +159,13 @@ func installService(loadConfig func() *Config) error {
 		return err
 	}
 
-	// Register the Windows Application Event Log source so startup errors, login URLs, and auth expiration notices format cleanly
+	// Register the Event Log source so service events format cleanly
 	err = installEventLogSource(serviceName)
 	if err != nil {
 		slog.Warn("Failed to register Windows Event Log source; continuing without Event Log registration", "error", err)
 	}
 
-	// Create a restricted ephemeral named pipe before starting the service so it can send live startup status back to this terminal
+	// Create an ephemeral named pipe so the service can report startup status back
 	var (
 		pipeListener net.Listener
 		startArgs    []string
@@ -236,13 +236,12 @@ func checkStateDirLocation(stateDir string) error {
 	return nil
 }
 
-// isRightInside reports whether dir is a direct child of parent
 func isRightInside(parent string, dir string) bool {
 	return strings.EqualFold(filepath.Dir(dir), filepath.Clean(parent))
 }
 
-// isStateDirManaged reports whether the service that is starting has to look after the permissions of its state directory, which is the case for any that install-service installed
-// A service that someone set up by hand can run as another account, or keep its state in a folder that others need, and locking that folder would break it
+// isStateDirManaged reports whether the service manages stateDir permissions
+// Manually configured services may use another account or directory that should not be locked
 func isStateDirManaged(stateDir string) (bool, error) {
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
@@ -260,19 +259,15 @@ func isStateDirManaged(stateDir string) (bool, error) {
 	return isRightInside(programData, stateDir), nil
 }
 
-// lockStateDir makes sure that only the administrators and SYSTEM, which the service runs as, can open the state directory, which holds the keys of the node, and what is in it
-// A missing directory is created with those permissions in place, so that nobody else ever gets to open it
-// An existing one that lets other accounts in is fixed, and their names are returned, for the caller to warn about them
-// The warning matters because fixing the permissions does not undo what those accounts already did, and a file they still have open keeps the access it was opened with
-// Nothing is changed when nobody else is let in, or when the fix is refused
+// lockStateDir ensures dir and its contents are only accessible to Administrators and SYSTEM
+// Missing directories are created locked; existing ones with broader access are reset and the offending accounts are returned
 func lockStateDir(dir string) ([]string, error) {
 	var (
 		accounts []string
 		lockErr  error
 	)
 
-	// The administrators and SYSTEM have these privileges, but they are off until a process asks for them
-	// They give access to files whose own permissions leave out even SYSTEM, which could not be fixed otherwise
+	// Enable backup and restore privileges to inspect and repair files that exclude even SYSTEM
 	err := winio.RunWithPrivileges([]string{winio.SeBackupPrivilege, winio.SeRestorePrivilege}, func() error {
 		accounts, lockErr = lockStateDirPrivileged(dir)
 		return nil
@@ -284,7 +279,6 @@ func lockStateDir(dir string) ([]string, error) {
 	return accounts, lockErr
 }
 
-// lockStateDirPrivileged does the work of lockStateDir, on a thread that has the privileges for it
 func lockStateDirPrivileged(dir string) ([]string, error) {
 	sd, err := windows.SecurityDescriptorFromString(stateDirSDDL)
 	if err != nil {
@@ -315,8 +309,7 @@ func lockStateDirPrivileged(dir string) ([]string, error) {
 		_ = windows.CloseHandle(root)
 	}()
 
-	// Any user can create a folder in C:\ProgramData, so one that belongs to somebody else may have been put there, with a Tailscale state of their choice in it
-	// The permissions of such a folder could be fixed, but what is in it still could not be trusted
+	// Refuse directories owned by non-admin accounts since any local user can pre-create folders in C:\ProgramData
 	owner, _, err := otherAccounts(root)
 	if err != nil {
 		return nil, fmt.Errorf("failed to check the permissions of the state directory '%s': %w", dir, err)
@@ -338,7 +331,7 @@ func lockStateDirPrivileged(dir string) ([]string, error) {
 		return nil, formatStateDirRepairError(dir, accounts, err)
 	}
 
-	// Trust what Windows says about the permissions now, rather than that setting them had the effect it should
+	// Re-verify the resulting permissions
 	remaining, err := findOtherAccounts(dir)
 	if err == nil && len(remaining) > 0 {
 		err = fmt.Errorf("these accounts still have access: %s", strings.Join(remaining, ", "))
@@ -350,8 +343,7 @@ func lockStateDirPrivileged(dir string) ([]string, error) {
 	return accounts, nil
 }
 
-// findOtherAccounts returns the accounts that can open the state directory or anything inside it, besides SYSTEM and the administrators
-// It fails when there is a link inside, so that this is known before any permission is changed
+// findOtherAccounts returns non-admin accounts with access to dir or its contents, failing if any link is found
 func findOtherAccounts(dir string) ([]string, error) {
 	var accounts []string
 	err := filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {
@@ -372,7 +364,7 @@ func findOtherAccounts(dir string) ([]string, error) {
 			return fmt.Errorf("'%s': %w", path, err)
 		}
 
-		// An owner can always change the permissions, whatever they are
+		// Owners can always modify permissions
 		if owner != "" {
 			others = append(others, owner)
 		}
@@ -392,7 +384,7 @@ func findOtherAccounts(dir string) ([]string, error) {
 	return accounts, nil
 }
 
-// resetStateDir sets the permissions of the state directory, which root refers to, to those of sd, and makes everything inside only inherit them
+// resetStateDir applies sd to root and resets all child entries to inherit from it
 func resetStateDir(dir string, root windows.Handle, sd *windows.SECURITY_DESCRIPTOR) error {
 	owner, _, err := sd.Owner()
 	if err != nil {
@@ -416,7 +408,7 @@ func resetStateDir(dir string, root windows.Handle, sd *windows.SECURITY_DESCRIP
 		inheritDACL: inheritDACL,
 	}
 
-	// The directory comes first, so that nobody else can add or replace anything in it while the rest is done
+	// Lock the root directory first to prevent concurrent modifications while resetting children
 	err = r.lock(root)
 	if err != nil {
 		return err
@@ -425,18 +417,13 @@ func resetStateDir(dir string, root windows.Handle, sd *windows.SECURITY_DESCRIP
 	return r.resetEntries(dir)
 }
 
-// stateDirResetter resets the permissions of what is inside the state directory
 type stateDirResetter struct {
-	// Owner and permissions of the state directory itself
-	lockedSD *windows.SECURITY_DESCRIPTOR
-
-	// Owner of everything inside, and the empty DACL that leaves only what is inherited
+	lockedSD    *windows.SECURITY_DESCRIPTOR
 	owner       *windows.SID
 	inheritDACL *windows.ACL
 }
 
-// lock gives the folder h refers to the permissions of the state directory, and leaves what is inside the folder alone
-// SetSecurityInfo would also update everything below the folder by its path, including links that other accounts may have put there, and that were not checked yet
+// lock applies lockedSD to h without propagating to children (SetSecurityInfo would follow unchecked links)
 func (r *stateDirResetter) lock(h windows.Handle) error {
 	err := windows.SetKernelObjectSecurity(h, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, r.lockedSD)
 	if err != nil {
@@ -446,7 +433,6 @@ func (r *stateDirResetter) lock(h windows.Handle) error {
 	return nil
 }
 
-// resetEntries resets everything inside dir, which has to be locked already
 func (r *stateDirResetter) resetEntries(dir string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -465,9 +451,8 @@ func (r *stateDirResetter) resetEntries(dir string) error {
 	return nil
 }
 
-// resetEntry makes a file or a folder, with everything inside it, belong to the administrators and have only the permissions it inherits
 func (r *stateDirResetter) resetEntry(path string, isDir bool) error {
-	// The folder that path is in is locked by now, so this handle does not need to keep anything from being renamed
+	// Parent directory is already locked, so delete-sharing protection is not needed here
 	h, err := openNoFollow(path, 0)
 	if err != nil {
 		return err
@@ -476,7 +461,7 @@ func (r *stateDirResetter) resetEntry(path string, isDir bool) error {
 		_ = windows.CloseHandle(h)
 	}()
 
-	// SetSecurityInfo below also updates what is inside a folder, so that has to be checked and reset first, with nobody else able to change it anymore
+	// Lock and reset children before SetSecurityInfo propagates inherited permissions
 	if isDir {
 		err = r.lock(h)
 		if err != nil {
@@ -498,7 +483,7 @@ func (r *stateDirResetter) resetEntry(path string, isDir bool) error {
 }
 
 // openNoFollow opens path itself, rather than what it leads to when it is a link, with the access asked for and the access to change its owner and permissions
-// It returns an error for a link or any other reparse point, since the service would follow it, and for a file with more than one hard link, since its permissions are also those of a file somewhere else
+// Rejects reparse points and hard-linked files so permission changes cannot affect targets outside the state directory
 // The handle does not share delete access, which keeps path from being renamed while the handle is open, as long as access includes reading its data or listing it
 func openNoFollow(path string, access uint32) (windows.Handle, error) {
 	name, err := windows.UTF16PtrFromString(path)
@@ -529,8 +514,7 @@ func openNoFollow(path string, access uint32) (windows.Handle, error) {
 	return h, nil
 }
 
-// otherAccounts returns the accounts that own or can open what h refers to, besides SYSTEM and the administrators
-// The owner is empty when it is one of those
+// otherAccounts returns non-admin owner and trustee names for h
 func otherAccounts(h windows.Handle) (owner string, others []string, err error) {
 	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
@@ -572,7 +556,7 @@ func otherAccounts(h windows.Handle) (owner string, others []string, err error) 
 		case windows.ACCESS_DENIED_ACE_TYPE:
 			// An ACE that denies access only takes it away
 		default:
-			// The other kinds are not used for the files of tailsocks, so they are reset without looking into whom they let in
+			// Treat unexpected ACE types as unauthorized so they get reset
 			others = append(others, fmt.Sprintf("an unknown account (permission entry of type %d)", ace.Header.AceType))
 		}
 	}
@@ -783,8 +767,7 @@ type serviceHandler struct {
 func (h *serviceHandler) Execute(args []string, requests <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
 	status <- svc.Status{State: svc.StartPending}
 
-	// Open the Windows Event Log if available; failure is non-fatal so the service still runs
-	// The error is only logged later on, since there is no logger yet
+	// Event Log is optional; defer logging any error until the logger is configured
 	evlog, evlogErr := openServiceEventLogger(serviceName)
 
 	// Connect to the ephemeral startup pipe passed by install-service, if any
@@ -853,8 +836,7 @@ func (h *serviceHandler) Execute(args []string, requests <-chan svc.ChangeReques
 	}
 }
 
-// prepare locks the state directory again if other accounts were given access to it since the service was installed or last started, and then sets up logging
-// The log file is usually inside the state directory, so nothing is written to it before the directory is known to be safe
+// prepare verifies and repairs state directory permissions before opening the log file inside it
 func (h *serviceHandler) prepare(evlog *serviceEventLogger) error {
 	stateDir, err := filepath.Abs(h.cfg.StateDir)
 	if err != nil {

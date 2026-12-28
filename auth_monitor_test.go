@@ -136,7 +136,6 @@ func (c *fakeIPNAuthClient) loginCalls() int {
 	return c.startLoginCalls
 }
 
-// TestIPNAuthMonitorInitialLoginAndRunning verifies initial login URLs are deduplicated and early NeedsLogin states do not trigger auth-expired warnings
 func TestIPNAuthMonitorInitialLoginAndRunning(t *testing.T) {
 	collectLogs(t)
 
@@ -146,12 +145,12 @@ func TestIPNAuthMonitorInitialLoginAndRunning(t *testing.T) {
 
 	ctx := t.Context()
 
-	// Brief NeedsLogin without URL before ever reaching Running must not trigger expiry or extra login requests
+	// NeedsLogin before Running should not trigger expiry
 	mon.handleNotify(ctx, ipn.Notify{State: new(ipn.NeedsLogin)})
 	assert.Empty(t, obs.snapshot())
 	assert.Equal(t, 0, client.loginCalls())
 
-	// Initial BrowseToURL is emitted once and deduplicated
+	// Duplicate login URLs are ignored
 	mon.handleNotify(ctx, ipn.Notify{BrowseToURL: new("https://login.tailscale.com/a/init1")})
 	mon.handleNotify(ctx, ipn.Notify{BrowseToURL: new("https://login.tailscale.com/a/init1")})
 	require.Equal(t, []fakeObserverEvent{
@@ -163,7 +162,6 @@ func TestIPNAuthMonitorInitialLoginAndRunning(t *testing.T) {
 	require.Len(t, obs.snapshot(), 1)
 }
 
-// TestIPNAuthMonitorAuthExpiryAndRecovery verifies post-running NeedsLogin requests a fresh URL, deduplicates retries, and resets on recovery
 func TestIPNAuthMonitorAuthExpiryAndRecovery(t *testing.T) {
 	collectLogs(t)
 
@@ -173,12 +171,10 @@ func TestIPNAuthMonitorAuthExpiryAndRecovery(t *testing.T) {
 
 	ctx := t.Context()
 
-	// Node starts up and reaches Running
 	mon.handleNotify(ctx, ipn.Notify{State: new(ipn.Running)})
 
-	// Key expires: transitions to NeedsLogin without URL yet
+	// Auth expires without a URL; repeated notifications are deduplicated
 	mon.handleNotify(ctx, ipn.Notify{State: new(ipn.NeedsLogin)})
-	// Repeated NeedsLogin notifications while offline must not spam OnAuthExpired or StartLoginInteractive
 	mon.handleNotify(ctx, ipn.Notify{State: new(ipn.NeedsLogin)})
 	mon.handleNotify(ctx, ipn.Notify{State: new(ipn.NeedsLogin)})
 
@@ -187,7 +183,7 @@ func TestIPNAuthMonitorAuthExpiryAndRecovery(t *testing.T) {
 		{kind: "auth_expired"},
 	}, obs.snapshot())
 
-	// Control plane delivers re-auth URL (duplicates are ignored, a new rotated URL is emitted)
+	// Duplicate re-auth URLs are ignored; a new URL is emitted
 	mon.handleNotify(ctx, ipn.Notify{BrowseToURL: new("https://login.tailscale.com/a/reauth1")})
 	mon.handleNotify(ctx, ipn.Notify{BrowseToURL: new("https://login.tailscale.com/a/reauth1")})
 	mon.handleNotify(ctx, ipn.Notify{BrowseToURL: new("https://login.tailscale.com/a/reauth2")})
@@ -198,9 +194,8 @@ func TestIPNAuthMonitorAuthExpiryAndRecovery(t *testing.T) {
 		{kind: "auth_url", url: "https://login.tailscale.com/a/reauth2", reauth: true},
 	}, obs.snapshot())
 
-	// User completes re-auth and node returns to Running
 	mon.handleNotify(ctx, ipn.Notify{State: new(ipn.Running)})
-	// A subsequent expiry must trigger fresh expiry handling again
+	// Subsequent expiry triggers handling again
 	mon.handleNotify(ctx, ipn.Notify{State: new(ipn.NeedsLogin)})
 
 	assert.Equal(t, 2, client.loginCalls())
@@ -213,7 +208,6 @@ func TestIPNAuthMonitorAuthExpiryAndRecovery(t *testing.T) {
 	}, obs.snapshot())
 }
 
-// TestIPNAuthMonitorExpiryWithInlineURL verifies that NeedsLogin carrying a BrowseToURL reports the URL directly without a separate bare expiry event
 func TestIPNAuthMonitorExpiryWithInlineURL(t *testing.T) {
 	collectLogs(t)
 
@@ -234,7 +228,6 @@ func TestIPNAuthMonitorExpiryWithInlineURL(t *testing.T) {
 	}, obs.snapshot())
 }
 
-// TestIPNAuthMonitorReconnectsOnWatcherError verifies the background loop re-attaches after transient watcher errors and stops cleanly on cancel
 func TestIPNAuthMonitorReconnectsOnWatcherError(t *testing.T) {
 	collectLogs(t)
 

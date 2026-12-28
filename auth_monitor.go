@@ -57,7 +57,7 @@ func (c localIPNAuthClient) StartLoginInteractive(ctx context.Context) error {
 	return nil
 }
 
-// ipnAuthMonitor watches Tailscale IPN bus notifications to capture initial login URLs and detect later authentication expiration
+// ipnAuthMonitor watches IPN bus notifications for login URLs and auth expiration
 type ipnAuthMonitor struct {
 	client   ipnAuthClient
 	observer service.LifecycleObserver
@@ -68,7 +68,6 @@ type ipnAuthMonitor struct {
 	loginRequested bool
 }
 
-// newIPNAuthMonitor creates a monitor for client that notifies observer of login URLs and auth state transitions
 func newIPNAuthMonitor(client ipnAuthClient, observer service.LifecycleObserver) *ipnAuthMonitor {
 	return &ipnAuthMonitor{
 		client:   client,
@@ -76,8 +75,8 @@ func newIPNAuthMonitor(client ipnAuthClient, observer service.LifecycleObserver)
 	}
 }
 
-// start attaches an initial IPN bus watcher synchronously so early notifications are not missed, then loops in the background until ctx is canceled
-// The returned channel closes once the background goroutine has exited
+// start attaches the initial watcher synchronously so early notifications are not missed, then runs in the background until ctx is canceled
+// The returned channel closes when the goroutine exits
 func (m *ipnAuthMonitor) start(ctx context.Context) <-chan struct{} {
 	done := make(chan struct{})
 
@@ -144,7 +143,6 @@ func (m *ipnAuthMonitor) run(ctx context.Context, initialWatcher ipnBusWatcher) 
 	}
 }
 
-// handleNotify updates auth state from a single IPN notification and dispatches deduplicated lifecycle events
 func (m *ipnAuthMonitor) handleNotify(ctx context.Context, n ipn.Notify) {
 	if n.State != nil {
 		switch *n.State {
@@ -180,7 +178,7 @@ func (m *ipnAuthMonitor) handleNotify(ctx context.Context, n ipn.Notify) {
 			}
 
 		case ipn.NoState, ipn.InUseOtherUser, ipn.NeedsMachineAuth, ipn.Stopped, ipn.Starting:
-			// Other states do not produce interactive login events on their own
+			// Ignore states that do not affect interactive login
 		}
 	}
 
@@ -202,7 +200,7 @@ func (m *ipnAuthMonitor) handleNotify(ctx context.Context, n ipn.Notify) {
 	}
 }
 
-// requestInteractiveLogin asks the Tailscale backend for a fresh interactive login URL after an expiry
+// requestInteractiveLogin requests a new login URL at most once per expiry
 func (m *ipnAuthMonitor) requestInteractiveLogin(ctx context.Context) {
 	if m.loginRequested {
 		return

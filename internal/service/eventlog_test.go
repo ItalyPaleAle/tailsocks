@@ -70,7 +70,6 @@ func (f *fakeEventLogSink) snapshot() []recordedEventLogEntry {
 	return out
 }
 
-// TestServiceEventLoggerDeduplicationAndRateLimiting verifies that lifecycle events are formatted cleanly and do not spam the Event Log on retries
 func TestServiceEventLoggerDeduplicationAndRateLimiting(t *testing.T) {
 	sink := &fakeEventLogSink{}
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
@@ -79,24 +78,24 @@ func TestServiceEventLoggerDeduplicationAndRateLimiting(t *testing.T) {
 	require.NotNil(t, logger)
 	logger.now = func() time.Time { return now }
 
-	// Initial login URL is logged once; duplicates within 24h are dropped
+	// Duplicates within 24h are dropped
 	logger.LogLoginURL("https://login.tailscale.com/a/first")
 	logger.LogLoginURL("https://login.tailscale.com/a/first")
 	now = now.Add(30 * time.Second)
-	// A distinct URL inside the 1m minimum interval is rate-limited
+	// Distinct URLs within the 1m interval are rate-limited
 	logger.LogLoginURL("https://login.tailscale.com/a/second")
 	require.Len(t, sink.snapshot(), 1)
 	assert.Equal(t, "info", sink.snapshot()[0].level)
 	assert.Equal(t, eventIDLoginURL, sink.snapshot()[0].eid)
 	assert.Contains(t, sink.snapshot()[0].msg, "https://login.tailscale.com/a/first")
 
-	// Once the 1m minimum interval elapses, a new distinct URL is logged
+	// Distinct URL is logged after the 1m interval
 	now = now.Add(time.Minute)
 	logger.LogLoginURL("https://login.tailscale.com/a/second")
 	require.Len(t, sink.snapshot(), 2)
 	assert.Contains(t, sink.snapshot()[1].msg, "https://login.tailscale.com/a/second")
 
-	// Bare auth expiration is logged once, and an immediately following re-auth URL is NOT blocked by it
+	// Auth expiration does not rate-limit a following re-auth URL
 	logger.LogAuthExpired()
 	logger.LogAuthExpired()
 	logger.LogReauthURL("https://login.tailscale.com/a/reauth1")
@@ -112,7 +111,7 @@ func TestServiceEventLoggerDeduplicationAndRateLimiting(t *testing.T) {
 	assert.Equal(t, eventIDAuthExpired, entries[3].eid)
 	assert.Contains(t, entries[3].msg, "https://login.tailscale.com/a/reauth1")
 
-	// Re-authenticating logs info and clears auth deduplication state so a future expiry logs right away
+	// Re-authentication clears auth deduplication state
 	logger.LogReauthenticated()
 	entries = sink.snapshot()
 	require.Len(t, entries, 5)
@@ -123,7 +122,7 @@ func TestServiceEventLoggerDeduplicationAndRateLimiting(t *testing.T) {
 	logger.LogReauthURL("https://login.tailscale.com/a/reauth1")
 	require.Len(t, sink.snapshot(), 7)
 
-	// Startup vs runtime errors use distinct messages and suppress immediate duplicates
+	// Startup and runtime errors use distinct messages and deduplicate
 	logger.LogStartupError(errors.New("port already in use"), false)
 	logger.LogStartupError(errors.New("port already in use"), false)
 	logger.LogStartupError(errors.New("socks5 server died"), true)
@@ -134,7 +133,6 @@ func TestServiceEventLoggerDeduplicationAndRateLimiting(t *testing.T) {
 	assert.Contains(t, entries[7].msg, "failed to start: port already in use")
 	assert.Contains(t, entries[8].msg, "stopped with an error: socks5 server died")
 
-	// A state directory that had to be locked again is a warning
 	logger.LogStateDirRepaired("permissions were reset")
 	entries = sink.snapshot()
 	require.Len(t, entries, 10)
@@ -145,7 +143,6 @@ func TestServiceEventLoggerDeduplicationAndRateLimiting(t *testing.T) {
 	assert.True(t, sink.closed)
 }
 
-// TestServiceEventLoggerNilAndErrorSafety verifies nil loggers and failing Event Log sinks never panic or fail callers
 func TestServiceEventLoggerNilAndErrorSafety(t *testing.T) {
 	var nilLogger *serviceEventLogger
 	nilLogger.LogLoginURL("https://login.tailscale.com/a/test")
@@ -170,7 +167,6 @@ func TestServiceEventLoggerNilAndErrorSafety(t *testing.T) {
 	assert.Empty(t, failingSink.snapshot())
 }
 
-// TestServiceLifecycleObserver verifies how startup pipe reporting and Event Log logging interact across lifecycle transitions
 func TestServiceLifecycleObserver(t *testing.T) {
 	t.Run("initial login URL reported to pipe and event log", func(t *testing.T) {
 		ln := newTestLoopbackListener(t)
@@ -184,9 +180,8 @@ func TestServiceLifecycleObserver(t *testing.T) {
 		t.Cleanup(observer.Close)
 
 		observer.OnAuthURL("https://login.tailscale.com/a/init", false)
-		// Completing startup later should mark started without erroring on the closed pipe
+		// Later events should not fail after the startup pipe closes
 		observer.OnRunning()
-		// A later expiry writes only to Event Log
 		observer.OnAuthExpired()
 		observer.OnAuthURL("https://login.tailscale.com/a/later", true)
 		observer.OnReauthenticated()

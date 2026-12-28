@@ -10,8 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// serviceArgsFor builds the arguments of the service from userArgs, with cfg holding the values those have once they are parsed
-// An auth key in the environment of the test would be refused, so it is cleared
+// serviceArgsFor calls serviceArgs after clearing auth key env vars
 func serviceArgsFor(t *testing.T, cfg Config, userArgs ...string) ([]string, string, error) {
 	t.Helper()
 
@@ -117,7 +116,6 @@ func TestServiceArgsTailcatThrowawayKey(t *testing.T) {
 	}, args)
 }
 
-// TestServiceLogMessage verifies that install-service says where the logs are, and explains Event Log fallback when there is no log file
 func TestServiceLogMessage(t *testing.T) {
 	logFile := filepath.Join("state", "tailsocks.log")
 
@@ -136,7 +134,6 @@ func TestServiceLogMessage(t *testing.T) {
 	assert.NotContains(t, msg, "login URL")
 }
 
-// TestFormatStateDirRepairWarning verifies that the warning names every account that had access, and says both when that is expected and what to do when it is not
 func TestFormatStateDirRepairWarning(t *testing.T) {
 	msg := formatStateDirRepairWarning(`C:\ProgramData\tailsocks`, []string{`MYPC\alice`, "S-1-5-21-123-456-789-1001"})
 
@@ -148,7 +145,6 @@ func TestFormatStateDirRepairWarning(t *testing.T) {
 	assert.Contains(t, msg, UninstallCommand)
 }
 
-// TestFormatStateDirErrors verifies that the errors about a state directory that cannot be used say who else has access to it, and how to go on
 func TestFormatStateDirErrors(t *testing.T) {
 	dir := `C:\ProgramData\tailsocks`
 
@@ -256,7 +252,6 @@ func setTestArgs(t *testing.T, args ...string) {
 	os.Args = args
 }
 
-// failLoadConfig is a loadConfig for commands that must not parse any flags
 func failLoadConfig(t *testing.T) func() *Config {
 	t.Helper()
 

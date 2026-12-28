@@ -24,7 +24,7 @@ const (
 	eventIDStartupError     uint32 = 4
 	eventIDStateDirRepaired uint32 = 5
 
-	// Internal rate-limit and deduplication bucket keys
+	// Rate-limit and deduplication bucket keys
 	eventBucketLoginURL        = "login_url"
 	eventBucketAuthExpired     = "auth_expired"
 	eventBucketReauthURL       = "reauth_url"
@@ -34,24 +34,15 @@ const (
 
 // Variables rather than constants so tests can shorten them
 var (
-	// How long identical auth URL events are suppressed before being logged again
-	eventLogDuplicateCooldown = 24 * time.Hour
-
-	// Minimum interval between distinct auth URL events to avoid flooding during outages or control retries
-	eventLogAuthURLMinInterval = 1 * time.Minute
-
-	// Minimum interval between bare authentication-expired warnings (without a URL)
+	eventLogDuplicateCooldown      = 24 * time.Hour
+	eventLogAuthURLMinInterval     = 1 * time.Minute
 	eventLogAuthExpiredMinInterval = 15 * time.Minute
-
-	// Minimum interval between re-authenticated info events
-	eventLogReauthMinInterval = 1 * time.Minute
-
-	// Minimum interval between identical error events
+	eventLogReauthMinInterval      = 1 * time.Minute
 	eventLogErrorDuplicateCooldown = 1 * time.Minute
 )
 
-// installEventLogSource registers source under the Windows Application Event Log using EventCreate.exe
-// An existing registration is treated as success so reinstalling works cleanly even if a previous uninstall left the key behind
+// installEventLogSource registers source in the Windows Application Event Log
+// Existing registrations are ignored so reinstalls succeed
 func installEventLogSource(source string) error {
 	err := eventlog.InstallAsEventCreate(source, eventlog.Info|eventlog.Warning|eventlog.Error)
 	if err != nil {
@@ -65,8 +56,7 @@ func installEventLogSource(source string) error {
 	return nil
 }
 
-// removeEventLogSource unregisters source from the Windows Application Event Log
-// Missing registry keys are ignored so uninstalling stays idempotent
+// removeEventLogSource unregisters source, ignoring missing keys
 func removeEventLogSource(source string) error {
 	err := eventlog.Remove(source)
 	if err != nil {
@@ -92,8 +82,8 @@ type eventLogBucket struct {
 	lastWritten time.Time
 }
 
-// serviceEventLogger writes deduplicated, rate-limited lifecycle events to the Windows Application Event Log
-// A nil receiver or nil sink acts as a safe no-op so Event Log unavailability never disrupts the service
+// serviceEventLogger writes deduplicated, rate-limited events to the Windows Event Log
+// A nil receiver or sink is a no-op
 type serviceEventLogger struct {
 	sink    eventLogSink
 	now     func() time.Time
@@ -101,8 +91,6 @@ type serviceEventLogger struct {
 	buckets map[string]eventLogBucket
 }
 
-// openServiceEventLogger opens the Windows Event Log for source
-// The logger it returns with an error is nil, which is safe to use and does nothing
 func openServiceEventLogger(source string) (*serviceEventLogger, error) {
 	logHandle, err := eventlog.Open(source)
 	if err != nil {
@@ -112,7 +100,6 @@ func openServiceEventLogger(source string) (*serviceEventLogger, error) {
 	return newServiceEventLogger(logHandle), nil
 }
 
-// newServiceEventLogger wraps sink with deduplication and rate-limiting
 func newServiceEventLogger(sink eventLogSink) *serviceEventLogger {
 	if sink == nil {
 		return nil
@@ -125,12 +112,12 @@ func newServiceEventLogger(sink eventLogSink) *serviceEventLogger {
 	}
 }
 
-// serviceEventLogCommand returns the PowerShell command operators can run to view TailSocks service events
+// serviceEventLogCommand returns the PowerShell command to view service events
 func serviceEventLogCommand(source string) string {
 	return fmt.Sprintf("Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='%s'} -MaxEvents 20", source)
 }
 
-// shouldLog checks deduplication and rate-limiting rules for bucket and records the write when allowed
+// shouldLog reports whether an event should be written and updates the bucket state
 func (l *serviceEventLogger) shouldLog(bucket string, payload string, duplicateCooldown time.Duration, minInterval time.Duration) bool {
 	now := l.now()
 	prev, exists := l.buckets[bucket]
@@ -152,7 +139,6 @@ func (l *serviceEventLogger) shouldLog(bucket string, payload string, duplicateC
 	return true
 }
 
-// LogLoginURL writes an informational event containing the initial interactive Tailscale login URL
 func (l *serviceEventLogger) LogLoginURL(authURL string) {
 	if l == nil || l.sink == nil {
 		return
@@ -177,7 +163,6 @@ func (l *serviceEventLogger) LogLoginURL(authURL string) {
 	}
 }
 
-// LogAuthExpired writes a warning event when a previously running node enters NeedsLogin without a login URL yet
 func (l *serviceEventLogger) LogAuthExpired() {
 	if l == nil || l.sink == nil {
 		return
@@ -197,7 +182,6 @@ func (l *serviceEventLogger) LogAuthExpired() {
 	}
 }
 
-// LogReauthURL writes a warning event containing the re-authentication URL after a node's credentials expire
 func (l *serviceEventLogger) LogReauthURL(authURL string) {
 	if l == nil || l.sink == nil {
 		return
@@ -222,7 +206,6 @@ func (l *serviceEventLogger) LogReauthURL(authURL string) {
 	}
 }
 
-// LogReauthenticated writes an informational event when authentication is restored and clears auth deduplication state
 func (l *serviceEventLogger) LogReauthenticated() {
 	if l == nil || l.sink == nil {
 		return
@@ -244,7 +227,6 @@ func (l *serviceEventLogger) LogReauthenticated() {
 	}
 }
 
-// LogStartupError writes an error event when the service fails to start or stops with a fatal error
 func (l *serviceEventLogger) LogStartupError(runErr error, started bool) {
 	if l == nil || l.sink == nil || runErr == nil {
 		return
@@ -270,8 +252,7 @@ func (l *serviceEventLogger) LogStartupError(runErr error, started bool) {
 	}
 }
 
-// LogStateDirRepaired writes a warning event when the service had to reset the permissions of the state directory
-// This happens at most once per start, so it needs no rate limit
+// No rate limit needed; runs at most once per start
 func (l *serviceEventLogger) LogStateDirRepaired(warning string) {
 	if l == nil || l.sink == nil {
 		return
@@ -283,7 +264,6 @@ func (l *serviceEventLogger) LogStateDirRepaired(warning string) {
 	}
 }
 
-// Close releases the underlying Event Log handle
 func (l *serviceEventLogger) Close() error {
 	if l == nil || l.sink == nil {
 		return nil
@@ -297,7 +277,7 @@ func (l *serviceEventLogger) Close() error {
 	return nil
 }
 
-// serviceLifecycleObserver connects run lifecycle callbacks to both the install-service startup pipe and the Windows Event Log
+// serviceLifecycleObserver forwards lifecycle events to the startup pipe and Event Log
 type serviceLifecycleObserver struct {
 	reporter *startupEventReporter
 	evlog    *serviceEventLogger
@@ -306,7 +286,6 @@ type serviceLifecycleObserver struct {
 	started bool
 }
 
-// OnAuthURL reports an interactive login URL to install-service (during initial startup) and to the Windows Event Log
 func (o *serviceLifecycleObserver) OnAuthURL(authURL string, reauth bool) {
 	if o == nil {
 		return
@@ -324,7 +303,6 @@ func (o *serviceLifecycleObserver) OnAuthURL(authURL string, reauth bool) {
 	o.evlog.LogReauthURL(authURL)
 }
 
-// OnAuthExpired records a post-running NeedsLogin transition in the Windows Event Log
 func (o *serviceLifecycleObserver) OnAuthExpired() {
 	if o == nil {
 		return
@@ -333,7 +311,6 @@ func (o *serviceLifecycleObserver) OnAuthExpired() {
 	o.evlog.LogAuthExpired()
 }
 
-// OnReauthenticated records recovery from NeedsLogin back to Running in the Windows Event Log
 func (o *serviceLifecycleObserver) OnReauthenticated() {
 	if o == nil {
 		return
@@ -342,7 +319,6 @@ func (o *serviceLifecycleObserver) OnReauthenticated() {
 	o.evlog.LogReauthenticated()
 }
 
-// OnRunning marks startup complete and notifies install-service if it is still waiting on the startup pipe
 func (o *serviceLifecycleObserver) OnRunning() {
 	if o == nil {
 		return
@@ -357,7 +333,6 @@ func (o *serviceLifecycleObserver) OnRunning() {
 	})
 }
 
-// OnError notifies install-service of a startup failure and writes the error to the Windows Event Log
 func (o *serviceLifecycleObserver) OnError(err error) {
 	if o == nil || err == nil {
 		return
@@ -374,7 +349,6 @@ func (o *serviceLifecycleObserver) OnError(err error) {
 	o.evlog.LogStartupError(err, started)
 }
 
-// Close releases the startup pipe and Event Log resources
 func (o *serviceLifecycleObserver) Close() {
 	if o == nil {
 		return

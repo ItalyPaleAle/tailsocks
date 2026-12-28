@@ -1,4 +1,4 @@
-// Package service runs tailsocks as a Windows service, and installs and removes that service
+// Package service manages installing, removing, and running tailsocks as a Windows service
 package service
 
 import (
@@ -22,36 +22,32 @@ const (
 	serviceEventLogSource = "tailsocks"
 )
 
-// Config is what the service needs from the rest of tailsocks: the flags that matter to it, and what it has to call
+// Config holds the CLI options and callbacks needed by the Windows service
 type Config struct {
-	// Values of the flags with the same name
-	StateDir     string
-	LogFile      string
-	AuthKey      string
-	AuthPassword string
-	OAuth2       bool
-	Tailcat      string
-	TailcatKey   string
-
-	// Environment variable that holds the token when --experimental-tailcat is "-"
+	StateDir           string
+	LogFile            string
+	AuthKey            string
+	AuthPassword       string
+	OAuth2             bool
+	Tailcat            string
+	TailcatKey         string
 	TailcatTokenEnvVar string
 
-	// CheckFlags returns an error for flags that the proxy would only reject once it starts
-	// It does not read the files that the flags name, which CheckFiles is for
+	// CheckFlags validates flag values without reading files on disk
 	CheckFlags func() error
 
-	// CheckFiles returns an error when a file that the flags name, such as the one with the password, is missing or cannot be used
+	// CheckFiles verifies that files referenced by flags exist and are readable
 	CheckFiles func() error
 
-	// SetLogger sets up the default logger, which writes to the log file if there is one
+	// SetLogger configures the default logger
 	SetLogger func() error
 
-	// Run runs the proxy until ctx is canceled, and notifies observer of what happens in the meantime
+	// Run starts the proxy and blocks until ctx is canceled
 	Run func(ctx context.Context, observer LifecycleObserver) error
 }
 
-// LifecycleObserver receives startup and authentication lifecycle events from the proxy while it runs
-// Implementations must be safe for concurrent use and must not block callers indefinitely
+// LifecycleObserver receives startup and authentication events from the proxy
+// Implementations must be safe for concurrent use and non-blocking
 type LifecycleObserver interface {
 	OnAuthURL(authURL string, reauth bool)
 	OnAuthExpired()
@@ -61,7 +57,7 @@ type LifecycleObserver interface {
 
 // RunCommand runs the install-service or uninstall-service subcommand, if that is what the process was started with
 // It returns false when it was not, and the caller carries on with a normal run
-// loadConfig parses the flags that follow the subcommand, and is only called when the subcommand takes any
+// loadConfig is only called when the subcommand accepts flags
 func RunCommand(loadConfig func() *Config) (bool, error) {
 	if len(os.Args) < 2 {
 		return false, nil
@@ -184,7 +180,6 @@ func serviceLogMessage(logFile string, tailcatMode bool) string {
 	}
 }
 
-// formatStateDirRepairWarning returns the warning about accounts that had access to the state directory on Windows, after they lost it
 func formatStateDirRepairWarning(dir string, accounts []string) string {
 	return fmt.Sprintf(
 		"Other accounts had access to the state directory '%s', which holds the keys of the node: %s\n"+
@@ -195,7 +190,6 @@ func formatStateDirRepairWarning(dir string, accounts []string) string {
 	)
 }
 
-// formatStateDirRepairError returns the error for a state directory on Windows that other accounts have access to, and whose permissions could not be reset
 func formatStateDirRepairError(dir string, accounts []string, cause error) error {
 	return fmt.Errorf(
 		"other accounts have access to the state directory '%s' (%s), and its permissions could not be reset: %w.\n"+
@@ -204,7 +198,6 @@ func formatStateDirRepairError(dir string, accounts []string, cause error) error
 	)
 }
 
-// formatStateDirOwnerError returns the error for a state directory on Windows that belongs to neither the administrators nor SYSTEM
 func formatStateDirOwnerError(dir string, owner string) error {
 	return fmt.Errorf(
 		"the state directory '%s' belongs to %s, who may have put files of their own in it, so the service cannot trust it.\n"+

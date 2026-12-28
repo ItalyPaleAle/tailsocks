@@ -41,7 +41,7 @@ func main() {
 	opts := parseOptions()
 
 	// A process started by the Windows service manager has to report to it, and stops when it says so
-	// It sets up logging on its own, since the log file can be in a folder whose permissions it has to check first
+	// Logging is configured inside service.Run after verifying the state directory permissions
 	handled, err = service.Run(newServiceConfig(opts))
 	if err != nil {
 		kitslog.FatalError(slog.Default(), "failed to run as a service", err)
@@ -82,7 +82,6 @@ func parseOptions() *Options {
 	return opts
 }
 
-// newServiceConfig returns what the Windows service, and the commands that install it, need from opts
 func newServiceConfig(opts *Options) *service.Config {
 	return &service.Config{
 		StateDir:           opts.StateDir,
@@ -126,7 +125,7 @@ func run(ctx context.Context, opts *Options) error {
 	return runWithObserver(ctx, opts, nil)
 }
 
-// runWithObserver is like run, and notifies observer of startup and authentication lifecycle events when non-nil
+// runWithObserver runs the proxy and reports lifecycle events to observer if non-nil
 func runWithObserver(ctx context.Context, opts *Options, observer service.LifecycleObserver) error {
 	// Parse TCP port-forwarding rules early so invalid input fails before we bring up the tunnel
 	forwards, err := ParsePortForwards(opts.TCPForwards)
@@ -218,7 +217,6 @@ func runWithObserver(ctx context.Context, opts *Options, observer service.Lifecy
 		slog.Info("TCP port forward listening", "listen", pf.Listen, "target", pf.Target)
 	}
 
-	// Notify the lifecycle observer once the tunnel and all configured listeners are ready
 	if observer != nil {
 		observer.OnRunning()
 	}
@@ -280,7 +278,7 @@ func setupTailnet(ctx context.Context, opts *Options, observer service.Lifecycle
 		ControlURL: opts.LoginServer,
 	}
 
-	// Start tsnet and attach the IPN bus watcher before calling Up so initial login URLs and later auth expirations are both observed
+	// Attach the IPN bus watcher before Up so initial login URLs are not missed
 	lc, err := s.LocalClient()
 	if err != nil {
 		return nil, fmt.Errorf("failed to start tsnet: %w", err)
@@ -294,7 +292,7 @@ func setupTailnet(ctx context.Context, opts *Options, observer service.Lifecycle
 		<-watchDone
 	}
 
-	// Wait until tsnet reaches Running
+	// Start tsnet by calling Up
 	_, err = s.Up(ctx)
 	if err != nil {
 		closeServer()

@@ -124,7 +124,6 @@ func TestOpenNoFollow(t *testing.T) {
 }
 
 // TestLockStateDir verifies that a missing state directory is created owned by the administrators, with access only for them and SYSTEM
-// It also verifies that when others are let into something inside it, their access is removed and they are reported, and that nothing is reported or changed when there is nothing to fix
 func TestLockStateDir(t *testing.T) {
 	requireElevated(t)
 
@@ -154,7 +153,6 @@ func TestLockStateDir(t *testing.T) {
 	for _, path := range []string{stateFile, certsDir, certFile} {
 		setSecurity(t, path, "O:"+user.String()+"D:P(A;;FA;;;BU)")
 
-		// Before the directory is locked again they all fail the checks below, so passing them afterwards is the doing of lockStateDir
 		before := securityOf(t, path)
 		require.NotContains(t, before, "O:BA")
 		require.Contains(t, before, ";;;BU)")
@@ -170,7 +168,7 @@ func TestLockStateDir(t *testing.T) {
 	assertLocked(t, certsDir, true)
 	assertLocked(t, certFile, true)
 
-	// Locking it once more has nothing to fix, or to warn about
+	// Second lock is a no-op
 	before := map[string]string{}
 	for _, path := range []string{dir, stateFile, certsDir, certFile} {
 		before[path] = securityOf(t, path)
@@ -184,8 +182,6 @@ func TestLockStateDir(t *testing.T) {
 	}
 }
 
-// TestLockStateDirExplorer verifies that an account that was given access to the folder and everything in it, as Windows Explorer does after a click on Continue, loses it again
-// The files inside inherit again afterwards, so that opening the folder in Explorer the next time also gives access to them
 func TestLockStateDirExplorer(t *testing.T) {
 	requireElevated(t)
 
@@ -201,7 +197,6 @@ func TestLockStateDirExplorer(t *testing.T) {
 	assertLocked(t, stateFile, true)
 }
 
-// TestLockStateDirWithoutAccess verifies that the permissions are also fixed when they leave out the administrators and SYSTEM, or are missing, which lets everyone in
 func TestLockStateDirWithoutAccess(t *testing.T) {
 	requireElevated(t)
 
@@ -236,8 +231,6 @@ func TestLockStateDirWithoutAccess(t *testing.T) {
 	}
 }
 
-// TestLockStateDirRefusesOwner verifies that a folder that belongs to another account is refused and left as it was
-// Any user can create a folder in C:\ProgramData, with a Tailscale state of their choice in it
 func TestLockStateDirRefusesOwner(t *testing.T) {
 	requireElevated(t)
 
@@ -253,7 +246,6 @@ func TestLockStateDirRefusesOwner(t *testing.T) {
 	assert.Equal(t, before, securityOf(t, dir))
 }
 
-// TestLockStateDirRefusesLinks verifies that a link inside the state directory is refused before any permission is changed, neither on this side of the link nor on the other
 func TestLockStateDirRefusesLinks(t *testing.T) {
 	requireElevated(t)
 
@@ -306,7 +298,6 @@ func TestLockStateDirRefusesLinks(t *testing.T) {
 	}
 }
 
-// TestIsStateDirManaged verifies that a service that does not run as LocalSystem leaves the permissions of its state directory alone, even in C:\ProgramData
 func TestIsStateDirManaged(t *testing.T) {
 	if currentUser(t).IsWellKnown(windows.WinLocalSystemSid) {
 		t.Skip("needs a process that does not run as LocalSystem")
@@ -320,8 +311,6 @@ func TestIsStateDirManaged(t *testing.T) {
 	assert.False(t, managed)
 }
 
-// requireElevated skips the test unless the process is elevated
-// Only an elevated process can make the Administrators group the owner of a file, or get the privileges that lockStateDir uses
 func requireElevated(t *testing.T) {
 	t.Helper()
 
@@ -330,7 +319,6 @@ func requireElevated(t *testing.T) {
 	}
 }
 
-// newLockedStateDir creates a state directory the way install-service does, with a state file in it, and returns the path of both
 func newLockedStateDir(t *testing.T) (dir string, stateFile string) {
 	t.Helper()
 
@@ -342,14 +330,13 @@ func newLockedStateDir(t *testing.T) (dir string, stateFile string) {
 	err = os.WriteFile(stateFile, nil, 0o600)
 	require.NoError(t, err)
 
-	// Whether a new file belongs to the administrators or to the account that created it depends on the settings of the machine, and this leaves only the former
+	// Normalize file ownership to Administrators
 	_, err = lockStateDir(dir)
 	require.NoError(t, err)
 
 	return dir, stateFile
 }
 
-// currentUser returns the account that runs the test
 func currentUser(t *testing.T) *windows.SID {
 	t.Helper()
 
@@ -359,7 +346,6 @@ func currentUser(t *testing.T) *windows.SID {
 	return user.User.Sid
 }
 
-// wellKnownSID returns the SID of a built-in account, whose name depends on the language of Windows
 func wellKnownSID(t *testing.T, sidType windows.WELL_KNOWN_SID_TYPE) *windows.SID {
 	t.Helper()
 
@@ -369,8 +355,7 @@ func wellKnownSID(t *testing.T, sidType windows.WELL_KNOWN_SID_TYPE) *windows.SI
 	return sid
 }
 
-// setSecurity sets the protected DACL of path, and its owner when there is one, from an SDDL string
-// Unlike icacls it leaves what is inside a folder as it is, so that each test controls what every file starts out with
+// setSecurity applies sddl to path without propagating to children
 func setSecurity(t *testing.T, path string, sddl string) {
 	t.Helper()
 
@@ -392,7 +377,7 @@ func setSecurity(t *testing.T, path string, sddl string) {
 	require.NoError(t, err)
 }
 
-// grantUsers gives every user full access to a folder and everything in it, like Windows Explorer does for one account after a click on Continue
+// grantUsers grants Users full access recursively
 func grantUsers(t *testing.T, dir string) {
 	t.Helper()
 

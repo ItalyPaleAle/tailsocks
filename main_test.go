@@ -246,7 +246,6 @@ func TestSetExitNodePrefsStopsWhenCanceled(t *testing.T) {
 	assert.Empty(t, client.edits)
 }
 
-// TestNewServiceConfig verifies that the Windows service gets the flags it checks, and that the ones install-service adds at the end win over those the user passed
 func TestNewServiceConfig(t *testing.T) {
 	stateDir := filepath.Join(t.TempDir(), "state")
 
@@ -287,7 +286,6 @@ func TestNewServiceConfig(t *testing.T) {
 	})
 }
 
-// TestNewServiceConfigChecks verifies that install-service finds out about bad flags and missing files before it installs a service that could not start
 func TestNewServiceConfigChecks(t *testing.T) {
 	missing := "@" + filepath.Join(t.TempDir(), "missing.txt")
 

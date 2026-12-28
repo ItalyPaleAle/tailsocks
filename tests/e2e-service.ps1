@@ -26,7 +26,7 @@ $stateDir = Join-Path $env:ProgramData $testName
 $logFile = Join-Path $stateDir 'tailsocks.log'
 $passwordFile = Join-Path $stateDir 'password.txt'
 
-# The built-in Users group, whose name depends on the language of Windows
+# Built-in Users group (localized name)
 $usersSid = 'S-1-5-32-545'
 $usersName = [System.Security.Principal.SecurityIdentifier]::new($usersSid).Translate([System.Security.Principal.NTAccount]).Value
 $testStart = Get-Date
@@ -98,7 +98,7 @@ function Assert-StateDirLocked {
     Assert-True (($accounts -join ' ') -eq "$system $administrators") "Expected only SYSTEM and the administrators to have access to the state directory, but it is: $accounts"
 }
 
-# Gives every user access to the state directory and everything in it, like Windows Explorer does for one account after a click on Continue
+# Grant Users access recursively to simulate opening the folder in Explorer
 function Open-StateDir {
     & icacls.exe $stateDir /grant "*${usersSid}:(OI)(CI)F" | Out-Null
     Assert-True ($LASTEXITCODE -eq 0) 'Failed to give the users access to the state directory'
@@ -110,7 +110,6 @@ function Test-UsersAccess([string] $Path) {
     @($rules | Where-Object { $_.IdentityReference.Value -eq $usersSid }).Count -gt 0
 }
 
-# Returns the text of the warnings that the service wrote to the Event Log about the permissions of the state directory
 function Get-StateDirWarnings {
     Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 5; StartTime = $testStart } -ErrorAction SilentlyContinue |
         Where-Object { $_.ProviderName -eq $serviceName } |
@@ -202,7 +201,7 @@ try {
 
     Write-Host 'Giving other users access to the state directory, then restarting the service...'
 
-    # The service has started twice by now, with nothing to fix
+    # No warnings expected from the initial starts
     Assert-True (@(Get-StateDirWarnings).Count -eq 0) "Expected no warning about the state directory yet, but got: $(Get-StateDirWarnings)"
 
     Open-StateDir
