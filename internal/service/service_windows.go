@@ -1,6 +1,6 @@
 //go:build windows
 
-package main
+package service
 
 import (
 	"context"
@@ -53,22 +53,22 @@ const (
 
 // installService installs tailsocks as a Windows service, which starts at boot, and starts it
 // The flags that follow the subcommand are the ones the service runs with
-func installService() error {
-	opts := parseOptions()
+func installService(loadConfig func() *Config) error {
+	cfg := loadConfig()
 
-	args, logFile, err := serviceArgs(os.Args[1:], opts)
+	args, logFile, err := serviceArgs(os.Args[1:], cfg)
 	if err != nil {
 		return err
 	}
 
 	// Fail now on what the service would only reject when it starts, and then keep being restarted
 	// This comes before the service manager is contacted, so that a bad flag is also reported from a terminal that is not elevated
-	_, err = ParsePortForwards(opts.TCPForwards)
+	err = cfg.CheckFlags()
 	if err != nil {
 		return err
 	}
 
-	stateDir, err := filepath.Abs(opts.StateDir)
+	stateDir, err := filepath.Abs(cfg.StateDir)
 	if err != nil {
 		return fmt.Errorf("failed to resolve --state-dir: %w", err)
 	}
@@ -99,7 +99,7 @@ func installService() error {
 	}
 	defer func() { _ = m.Disconnect() }()
 
-	alreadyInstalled := fmt.Errorf("the %s service is already installed: run '%s %s' first, to be able to install it again with different flags", serviceName, filepath.Base(exePath), uninstallServiceCommand)
+	alreadyInstalled := fmt.Errorf("the %s service is already installed: run '%s %s' first, to be able to install it again with different flags", serviceName, filepath.Base(exePath), UninstallCommand)
 
 	// An existing service is looked for before anything is changed, so that a failed install leaves the state directory as it was
 	existing, err := m.OpenService(serviceName)
@@ -126,10 +126,7 @@ func installService() error {
 
 	// The files the service reads when it starts are inside the state directory, which may only exist from this point on, so they are checked last
 	// When one is missing, the state directory stays, so that the file can be written there before running install-service again
-	_, _, err = resolveProxyAuth(opts)
-	if err == nil && strings.HasPrefix(opts.Tailcat, "@") {
-		_, err = readTailcatTokenFile(strings.TrimPrefix(opts.Tailcat, "@"))
-	}
+	err = cfg.CheckFiles()
 	if err != nil {
 		return fmt.Errorf("%w (the state directory '%s' exists now, and only administrators can write to it: put the file there from this terminal, then run install-service again)", err, stateDir)
 	}
@@ -210,7 +207,7 @@ func installService() error {
 		waitErr = pipeErr
 	}
 
-	output, err := formatInstallServiceResult(filepath.Base(exePath), logFile, opts.TailcatMode(), ev, waitErr)
+	output, err := formatInstallServiceResult(filepath.Base(exePath), logFile, cfg.Tailcat != "", ev, waitErr)
 	if err != nil {
 		return err
 	}
@@ -675,7 +672,7 @@ func configureRecovery(s *mgr.Service) error {
 // uninstallService stops the service, waiting for it to be done, and deletes it
 func uninstallService() error {
 	if len(os.Args) > 1 {
-		return fmt.Errorf("%s does not take any arguments", uninstallServiceCommand)
+		return fmt.Errorf("%s does not take any arguments", UninstallCommand)
 	}
 
 	m, err := connectServiceManager()
@@ -750,10 +747,10 @@ func connectServiceManager() (*mgr.Mgr, error) {
 	return m, nil
 }
 
-// runAsService runs the proxy as a Windows service, when the process was started by the service manager
+// Run runs the proxy as a Windows service, when the process was started by the service manager
 // It returns false, without doing anything, when the process was not
 // If true, it blocks until the service has stopped
-func runAsService(opts *Options) (bool, error) {
+func Run(cfg *Config) (bool, error) {
 	isService, err := svc.IsWindowsService()
 	if err != nil {
 		return false, fmt.Errorf("failed to detect whether the process runs as a service: %w", err)
@@ -763,7 +760,7 @@ func runAsService(opts *Options) (bool, error) {
 	}
 
 	h := &serviceHandler{
-		opts: opts,
+		cfg: cfg,
 	}
 
 	err = svc.Run(serviceName, h)
@@ -776,7 +773,7 @@ func runAsService(opts *Options) (bool, error) {
 
 // serviceHandler runs the proxy for the service manager, and relays its stop requests
 type serviceHandler struct {
-	opts *Options
+	cfg *Config
 
 	// How the proxy ended, which is nil after a stop that was asked for
 	err error
@@ -826,7 +823,7 @@ func (h *serviceHandler) Execute(args []string, requests <-chan svc.ChangeReques
 			slog.Warn("Service events will not be written to the Windows Event Log", "error", evlogErr)
 		}
 
-		done <- runWithObserver(ctx, h.opts, observer)
+		done <- h.cfg.Run(ctx, observer)
 	}()
 
 	// Say that the service is running right away rather than once the tunnel is up
@@ -859,7 +856,7 @@ func (h *serviceHandler) Execute(args []string, requests <-chan svc.ChangeReques
 // prepare locks the state directory again if other accounts were given access to it since the service was installed or last started, and then sets up logging
 // The log file is usually inside the state directory, so nothing is written to it before the directory is known to be safe
 func (h *serviceHandler) prepare(evlog *serviceEventLogger) error {
-	stateDir, err := filepath.Abs(h.opts.StateDir)
+	stateDir, err := filepath.Abs(h.cfg.StateDir)
 	if err != nil {
 		return fmt.Errorf("failed to resolve --state-dir: %w", err)
 	}
@@ -881,7 +878,7 @@ func (h *serviceHandler) prepare(evlog *serviceEventLogger) error {
 		evlog.LogStateDirRepaired(formatStateDirRepairWarning(stateDir, accounts))
 	}
 
-	err = setLogger(h.opts.LogFile)
+	err = h.cfg.SetLogger()
 	if err != nil {
 		return fmt.Errorf("failed to set up logging: %w", err)
 	}

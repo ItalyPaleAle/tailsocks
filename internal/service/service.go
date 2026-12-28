@@ -1,6 +1,8 @@
-package main
+// Package service runs tailsocks as a Windows service, and installs and removes that service
+package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -10,26 +12,68 @@ import (
 )
 
 const (
-	// Subcommands that install and remove the Windows service
-	installServiceCommand   = "install-service"
-	uninstallServiceCommand = "uninstall-service"
+	// InstallCommand is the subcommand that installs the Windows service
+	InstallCommand = "install-service"
+
+	// UninstallCommand is the subcommand that removes the Windows service
+	UninstallCommand = "uninstall-service"
 
 	// Windows Event Log source name registered under Application
 	serviceEventLogSource = "tailsocks"
 )
 
-// runServiceCommand runs the install-service or uninstall-service subcommand, if that is what the process was started with
+// Config is what the service needs from the rest of tailsocks: the flags that matter to it, and what it has to call
+type Config struct {
+	// Values of the flags with the same name
+	StateDir     string
+	LogFile      string
+	AuthKey      string
+	AuthPassword string
+	OAuth2       bool
+	Tailcat      string
+	TailcatKey   string
+
+	// Environment variable that holds the token when --experimental-tailcat is "-"
+	TailcatTokenEnvVar string
+
+	// CheckFlags returns an error for flags that the proxy would only reject once it starts
+	// It does not read the files that the flags name, which CheckFiles is for
+	CheckFlags func() error
+
+	// CheckFiles returns an error when a file that the flags name, such as the one with the password, is missing or cannot be used
+	CheckFiles func() error
+
+	// SetLogger sets up the default logger, which writes to the log file if there is one
+	SetLogger func() error
+
+	// Run runs the proxy until ctx is canceled, and notifies observer of what happens in the meantime
+	Run func(ctx context.Context, observer LifecycleObserver) error
+}
+
+// LifecycleObserver receives startup and authentication lifecycle events from the proxy while it runs
+// Implementations must be safe for concurrent use and must not block callers indefinitely
+type LifecycleObserver interface {
+	OnAuthURL(authURL string, reauth bool)
+	OnAuthExpired()
+	OnReauthenticated()
+	OnRunning()
+}
+
+// RunCommand runs the install-service or uninstall-service subcommand, if that is what the process was started with
 // It returns false when it was not, and the caller carries on with a normal run
-func runServiceCommand() (bool, error) {
+// loadConfig parses the flags that follow the subcommand, and is only called when the subcommand takes any
+func RunCommand(loadConfig func() *Config) (bool, error) {
 	if len(os.Args) < 2 {
 		return false, nil
 	}
 
 	var run func() error
 	switch os.Args[1] {
-	case installServiceCommand:
-		run = installService
-	case uninstallServiceCommand:
+	case InstallCommand:
+		run = func() error {
+			return installService(loadConfig)
+		}
+	case UninstallCommand:
 		run = uninstallService
 	default:
 		return false, nil
@@ -44,18 +88,18 @@ func runServiceCommand() (bool, error) {
 // serviceArgs returns the arguments the service is started with, and the path of the log file it writes to, which is empty when --log-file is not set
 // They are the ones install-service was given, followed by overrides that make every path absolute
 // The service starts in another directory and as another user, so a relative path would not lead where it does for the person installing it
-func serviceArgs(userArgs []string, opts *Options) (args []string, logFile string, err error) {
+func serviceArgs(userArgs []string, cfg *Config) (args []string, logFile string, err error) {
 	// These read from something a service does not have
-	password := strings.TrimSpace(opts.AuthPassword)
+	password := strings.TrimSpace(cfg.AuthPassword)
 	if password == "-" {
 		return nil, "", errors.New("--auth-password reads the password from stdin, which a service does not have: use '@path/to/file' instead")
 	}
-	if opts.Tailcat == "-" {
-		return nil, "", fmt.Errorf("--experimental-tailcat reads the %s environment variable, which a service does not get from this terminal: use '@path/to/file' instead", tailcatTokenEnvVar)
+	if cfg.Tailcat == "-" {
+		return nil, "", fmt.Errorf("--experimental-tailcat reads the %s environment variable, which a service does not get from this terminal: use '@path/to/file' instead", cfg.TailcatTokenEnvVar)
 	}
 
 	// The arguments are saved in the configuration of the service, which every user of the machine can read
-	if strings.TrimSpace(opts.AuthKey) != "" {
+	if strings.TrimSpace(cfg.AuthKey) != "" {
 		return nil, "", errors.New("--authkey would be saved in the configuration of the service, which every user of the machine can read: leave it out, and log in interactively using the URL install-service prints (or the Windows Application Event Log)")
 	}
 	if password != "" && !strings.HasPrefix(password, "@") {
@@ -64,7 +108,7 @@ func serviceArgs(userArgs []string, opts *Options) (args []string, logFile strin
 
 	// The service does not run as this user, so it gets neither the environment of this terminal nor this home folder
 	// Without these refusals the service would ignore the auth key and wait for a login, or keep failing to find the OAuth2 credentials
-	if opts.OAuth2 {
+	if cfg.OAuth2 {
 		return nil, "", errors.New("--oauth2 reads its credentials from the home folder of the user or from environment variables, which the service does not get: leave it out, and log in interactively using the URL install-service prints (or the Windows Application Event Log)")
 	}
 	for _, name := range []string{"TS_AUTHKEY", "TS_AUTH_KEY"} {
@@ -73,7 +117,7 @@ func serviceArgs(userArgs []string, opts *Options) (args []string, logFile strin
 		}
 	}
 
-	stateDir, err := filepath.Abs(opts.StateDir)
+	stateDir, err := filepath.Abs(cfg.StateDir)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to resolve --state-dir: %w", err)
 	}
@@ -81,8 +125,8 @@ func serviceArgs(userArgs []string, opts *Options) (args []string, logFile strin
 	args = slices.Concat(userArgs, []string{"--state-dir=" + stateDir})
 
 	// Without --log-file the service writes no log file, so there is no path to override
-	if opts.LogFile != "" {
-		logFile, err = filepath.Abs(opts.LogFile)
+	if cfg.LogFile != "" {
+		logFile, err = filepath.Abs(cfg.LogFile)
 		if err != nil {
 			return nil, "", fmt.Errorf("failed to resolve --log-file: %w", err)
 		}
@@ -97,8 +141,8 @@ func serviceArgs(userArgs []string, opts *Options) (args []string, logFile strin
 
 	// A value like '@path/to/file' names a file the service reads when it starts
 	for _, ref := range []struct{ flag, value string }{
-		{"auth-password", opts.AuthPassword},
-		{"experimental-tailcat", opts.Tailcat},
+		{"auth-password", cfg.AuthPassword},
+		{"experimental-tailcat", cfg.Tailcat},
 	} {
 		path, ok := strings.CutPrefix(strings.TrimSpace(ref.value), "@")
 		path = strings.TrimSpace(path)
@@ -115,7 +159,7 @@ func serviceArgs(userArgs []string, opts *Options) (args []string, logFile strin
 	}
 
 	// The tailcat key is a path as well, unless it is the keyword that asks for a throwaway key
-	keyPath := strings.TrimSpace(opts.TailcatKey)
+	keyPath := strings.TrimSpace(cfg.TailcatKey)
 	if keyPath != "" && keyPath != "new" {
 		keyPath, err = servicePath(stateDir, "tailcat-key", keyPath)
 		if err != nil {
@@ -147,7 +191,7 @@ func formatStateDirRepairWarning(dir string, accounts []string) string {
 			"Its permissions were reset, so that only SYSTEM and the administrators can open it.\n"+
 			"This is expected if you opened the folder in Windows Explorer and clicked Continue, which adds your user account to its permissions, or if you created the folder yourself.\n"+
 			"If you do not recognize an account, it may have copied the keys or changed the files: remove the node from your tailnet, run '%s', delete the folder, then install the service again",
-		dir, strings.Join(accounts, ", "), uninstallServiceCommand,
+		dir, strings.Join(accounts, ", "), UninstallCommand,
 	)
 }
 

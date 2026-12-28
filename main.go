@@ -22,11 +22,14 @@ import (
 	"tailscale.com/tsnet"
 
 	"github.com/italypaleale/tailsocks/buildinfo"
+	"github.com/italypaleale/tailsocks/internal/service"
 )
 
 func main() {
 	// Parse service sub-commands before parsing the flags
-	handled, err := runServiceCommand()
+	handled, err := service.RunCommand(func() *service.Config {
+		return newServiceConfig(parseOptions())
+	})
 	if handled {
 		if err != nil {
 			kitslog.FatalError(slog.Default(), "failed to run the service command", err)
@@ -39,7 +42,7 @@ func main() {
 
 	// A process started by the Windows service manager has to report to it, and stops when it says so
 	// It sets up logging on its own, since the log file can be in a folder whose permissions it has to check first
-	handled, err = runAsService(opts)
+	handled, err = service.Run(newServiceConfig(opts))
 	if err != nil {
 		kitslog.FatalError(slog.Default(), "failed to run as a service", err)
 	}
@@ -79,6 +82,44 @@ func parseOptions() *Options {
 	return opts
 }
 
+// newServiceConfig returns what the Windows service, and the commands that install it, need from opts
+func newServiceConfig(opts *Options) *service.Config {
+	return &service.Config{
+		StateDir:           opts.StateDir,
+		LogFile:            opts.LogFile,
+		AuthKey:            opts.AuthKey,
+		AuthPassword:       opts.AuthPassword,
+		OAuth2:             opts.OAuth2,
+		Tailcat:            opts.Tailcat,
+		TailcatKey:         opts.TailcatKey,
+		TailcatTokenEnvVar: tailcatTokenEnvVar,
+
+		CheckFlags: func() error {
+			_, err := ParsePortForwards(opts.TCPForwards)
+			return err
+		},
+		CheckFiles: func() error {
+			_, _, err := resolveProxyAuth(opts)
+			if err != nil {
+				return err
+			}
+
+			tokenFile, ok := strings.CutPrefix(opts.Tailcat, "@")
+			if ok {
+				_, err = readTailcatTokenFile(tokenFile)
+			}
+
+			return err
+		},
+		SetLogger: func() error {
+			return setLogger(opts.LogFile)
+		},
+		Run: func(ctx context.Context, observer service.LifecycleObserver) error {
+			return runWithObserver(ctx, opts, observer)
+		},
+	}
+}
+
 // run brings up the tunnel and the proxies, and serves until ctx is canceled
 // It returns an error when the proxy fails to start, or stops serving on its own, so that whatever supervises the process restarts it
 func run(ctx context.Context, opts *Options) error {
@@ -86,7 +127,7 @@ func run(ctx context.Context, opts *Options) error {
 }
 
 // runWithObserver is like run, and notifies observer of startup and authentication lifecycle events when non-nil
-func runWithObserver(ctx context.Context, opts *Options, observer lifecycleObserver) error {
+func runWithObserver(ctx context.Context, opts *Options, observer service.LifecycleObserver) error {
 	// Parse TCP port-forwarding rules early so invalid input fails before we bring up the tunnel
 	forwards, err := ParsePortForwards(opts.TCPForwards)
 	if err != nil {
@@ -201,7 +242,7 @@ type backend struct {
 }
 
 // setupTailnet brings up the tsnet backend, which joins a tailnet and routes through one of its exit nodes
-func setupTailnet(ctx context.Context, opts *Options, observer lifecycleObserver) (*backend, error) {
+func setupTailnet(ctx context.Context, opts *Options, observer service.LifecycleObserver) (*backend, error) {
 	// Setup authentication
 	var (
 		authKey   string

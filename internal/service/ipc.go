@@ -1,6 +1,6 @@
 //go:build windows
 
-package main
+package service
 
 import (
 	"context"
@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/tailscale/go-winio"
 )
 
 const (
@@ -33,12 +35,21 @@ const (
 	startupEventAuthURL = "auth_url"
 	startupEventError   = "error"
 
+	// Protected DACL granting Generic All only to SYSTEM and the Administrators group
+	startupPipeSDDL = "D:P(A;;GA;;;SY)(A;;GA;;;BA)"
+
 	// Cap the amount of data read from a single startup event to avoid unbounded memory allocation
 	maxStartupEventBytes = 64 * 1024
 )
 
-// Variable rather than constant so tests can shorten it
+// Variables rather than constants so tests can shorten them
 var (
+	// How long install-service waits for the service to report a login URL, ready state, or error
+	startupWaitTimeout = 15 * time.Second
+
+	// How long the service waits when connecting to the startup pipe created by install-service
+	startupPipeDialTimeout = 2 * time.Second
+
 	// How long the service waits for a single status write to flush over the startup pipe
 	startupPipeWriteTimeout = 2 * time.Second
 )
@@ -119,6 +130,30 @@ func parseStartupPipeArg(args []string) string {
 	}
 
 	return ""
+}
+
+// listenStartupPipe creates a Windows named pipe restricted to SYSTEM and Administrators
+// go-winio opens the first instance exclusively, so another process cannot squat on the name
+func listenStartupPipe(pipeName string) (net.Listener, error) {
+	ln, err := winio.ListenPipe(pipeName, &winio.PipeConfig{
+		SecurityDescriptor: startupPipeSDDL,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create startup status pipe: %w", err)
+	}
+
+	return ln, nil
+}
+
+// dialStartupPipe connects the service to the ephemeral named pipe created by install-service
+// DialPipeContext uses anonymous impersonation so the pipe server cannot impersonate LocalSystem
+func dialStartupPipe(ctx context.Context, pipeName string) (net.Conn, error) {
+	conn, err := winio.DialPipeContext(ctx, pipeName)
+	if err != nil {
+		return nil, fmt.Errorf("failed to connect to startup status pipe: %w", err)
+	}
+
+	return conn, nil
 }
 
 // waitForStartupEvent accepts a single connection on ln and reads one structured status event, stopping early if ctx is canceled
@@ -265,7 +300,7 @@ func (r *startupEventReporter) close() {
 func formatInstallServiceResult(exeName string, logFile string, tailcatMode bool, ev startupStatusEvent, waitErr error) (string, error) {
 	eventLogCmd := serviceEventLogCommand(serviceEventLogSource)
 	logMsg := serviceLogMessage(logFile, tailcatMode)
-	removeLine := fmt.Sprintf("To remove it, run '%s %s' from an administrator terminal", exeName, uninstallServiceCommand)
+	removeLine := fmt.Sprintf("To remove it, run '%s %s' from an administrator terminal", exeName, UninstallCommand)
 
 	if waitErr != nil {
 		switch {

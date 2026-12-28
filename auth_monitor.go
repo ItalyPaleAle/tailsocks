@@ -9,6 +9,8 @@ import (
 
 	"tailscale.com/client/local"
 	"tailscale.com/ipn"
+
+	"github.com/italypaleale/tailsocks/internal/service"
 )
 
 // Variables rather than constants so tests can shorten them
@@ -19,15 +21,6 @@ var (
 	// Timeout for a single StartLoginInteractive request after auth expires
 	ipnLoginRequestTimeout = 10 * time.Second
 )
-
-// lifecycleObserver receives startup and authentication lifecycle events from run
-// Implementations must be safe for concurrent use and must not block callers indefinitely
-type lifecycleObserver interface {
-	OnAuthURL(authURL string, reauth bool)
-	OnAuthExpired()
-	OnReauthenticated()
-	OnRunning()
-}
 
 // ipnBusWatcher is the minimal subset of *local.IPNBusWatcher used by ipnAuthMonitor
 type ipnBusWatcher interface {
@@ -67,7 +60,7 @@ func (c localIPNAuthClient) StartLoginInteractive(ctx context.Context) error {
 // ipnAuthMonitor watches Tailscale IPN bus notifications to capture initial login URLs and detect later authentication expiration
 type ipnAuthMonitor struct {
 	client   ipnAuthClient
-	observer lifecycleObserver
+	observer service.LifecycleObserver
 
 	wasRunning     bool
 	inNeedsLogin   bool
@@ -76,7 +69,7 @@ type ipnAuthMonitor struct {
 }
 
 // newIPNAuthMonitor creates a monitor for client that notifies observer of login URLs and auth state transitions
-func newIPNAuthMonitor(client ipnAuthClient, observer lifecycleObserver) *ipnAuthMonitor {
+func newIPNAuthMonitor(client ipnAuthClient, observer service.LifecycleObserver) *ipnAuthMonitor {
 	return &ipnAuthMonitor{
 		client:   client,
 		observer: observer,
