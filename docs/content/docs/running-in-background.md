@@ -65,7 +65,7 @@ If the node is not logged in yet, `install-service` waits briefly and prints the
 
 ### Viewing service events and re-authenticating
 
-The Windows service writes key lifecycle events — initial login URLs, authentication expiration and re-authentication URLs, authentication recovery, and startup errors — to the Windows **Application** Event Log under the source `tailsocks`.
+The Windows service writes key lifecycle events — initial login URLs, authentication expiration and re-authentication URLs, authentication recovery, warnings about access to the state directory, and startup errors — to the Windows **Application** Event Log under the source `tailsocks`.
 
 To view recent events from PowerShell:
 
@@ -82,14 +82,10 @@ If you also want full JSON logs on disk (for example while troubleshooting), pas
 ### Notes
 
 - `--state-dir` has to be a folder right inside `C:\ProgramData`, such as `C:\ProgramData\tailsocks`. The service runs as LocalSystem, so no other user may be able to rename a folder on the way to its state, and in `C:\ProgramData` they can't. Pass it explicitly as above.
-- **Do not open `--state-dir` in Windows Explorer.** The state directory holds the keys of the node, so only `SYSTEM` and the `Administrators` group have access to it. If you open it in Windows Explorer and click *Continue* on the UAC prompt, Explorer permanently adds your personal user account to the folder's permissions, causing future `install-service` runs to refuse the directory. To inspect files inside `--state-dir` (such as a `--log-file`), read them from an administrator terminal instead (for example with `Get-Content` or `Select-String`). If Explorer already added your account, remove it from an administrator terminal to keep your existing Tailscale state:
-
-  ```powershell
-  icacls "C:\ProgramData\tailsocks" /remove "<DOMAIN\user>"
-  ```
-
-  Or delete the directory and reinstall to start fresh.
-- A `tailsocks` run from a terminal that is not elevated can't use `--state-dir`. When you install again, `install-service` also refuses a state directory with a link inside, or with folders but no `tailscaled.state` from an earlier run.
+- The state directory holds the keys of the node, so only `SYSTEM` and the `Administrators` group have access to it. If you open it in Windows Explorer and click *Continue*, Windows gives your user account, and every program you run, access to the folder. That is fine for a quick look at the logs. When you are done, run `Restart-Service tailsocks` from an administrator terminal to remove that access again.
+- TailSocks checks the permissions of the state directory each time the service starts, and when you run `install-service`. If other accounts have access, it removes it and shows a warning that names them: `install-service` prints it, and the service writes it to the Application Event Log. If you don't recognize an account, see [Troubleshooting](/docs/troubleshooting#windows-warning-about-access-to-the-state-directory).
+- TailSocks refuses a state directory that belongs to another user, or that has a link inside.
+- A `tailsocks` run from a terminal that is not elevated can't use `--state-dir`. When you install again, `install-service` also refuses a state directory with folders but no `tailscaled.state` from an earlier run.
 - The service doesn't run as you, so it doesn't see your environment variables or your home folder. For that reason `install-service` refuses `--oauth2`, an auth key in `TS_AUTHKEY`, `--auth-password -` and `--experimental-tailcat -`.
 - The flags are stored in the configuration of the service, which every user of the machine can read, so `install-service` also refuses `--authkey` and a password passed directly to `--auth-password`. Put the password in a file and pass `--auth-password @path/to/file`. That file, the one you pass to `--experimental-tailcat @path/to/file`, and the one you pass to `--tailcat-key` have to be inside the state directory, so that only administrators can read or change them. The state directory only exists after the first `install-service`, which stops when the file is missing: write the file into the state directory from the same administrator terminal, then run `install-service` again.
 - To update TailSocks, run `Stop-Service tailsocks`, replace the file at the path the service was installed from, then run `Start-Service tailsocks`.

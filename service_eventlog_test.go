@@ -20,10 +20,10 @@ type recordedEventLogEntry struct {
 }
 
 type fakeEventLogSink struct {
-	mu      sync.Mutex
-	entries []recordedEventLogEntry
+	mu       sync.Mutex
+	entries  []recordedEventLogEntry
 	writeErr error
-	closed  bool
+	closed   bool
 }
 
 func (f *fakeEventLogSink) Info(eid uint32, msg string) error {
@@ -134,6 +134,12 @@ func TestServiceEventLoggerDeduplicationAndRateLimiting(t *testing.T) {
 	assert.Contains(t, entries[7].msg, "failed to start: port already in use")
 	assert.Contains(t, entries[8].msg, "stopped with an error: socks5 server died")
 
+	// A state directory that had to be locked again is a warning
+	logger.LogStateDirRepaired("permissions were reset")
+	entries = sink.snapshot()
+	require.Len(t, entries, 10)
+	assert.Equal(t, recordedEventLogEntry{level: "warning", eid: eventIDStateDirRepaired, msg: "permissions were reset"}, entries[9])
+
 	err := logger.Close()
 	require.NoError(t, err)
 	assert.True(t, sink.closed)
@@ -147,6 +153,7 @@ func TestServiceEventLoggerNilAndErrorSafety(t *testing.T) {
 	nilLogger.LogReauthURL("https://login.tailscale.com/a/test")
 	nilLogger.LogReauthenticated()
 	nilLogger.LogStartupError(errors.New("boom"), false)
+	nilLogger.LogStateDirRepaired("permissions were reset")
 	err := nilLogger.Close()
 	require.NoError(t, err)
 
@@ -159,6 +166,7 @@ func TestServiceEventLoggerNilAndErrorSafety(t *testing.T) {
 	logger.LogReauthURL("https://login.tailscale.com/a/test")
 	logger.LogReauthenticated()
 	logger.LogStartupError(errors.New("boom"), false)
+	logger.LogStateDirRepaired("permissions were reset")
 	assert.Empty(t, failingSink.snapshot())
 }
 

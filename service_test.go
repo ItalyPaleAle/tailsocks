@@ -163,57 +163,34 @@ func TestServiceLogMessage(t *testing.T) {
 	assert.NotContains(t, msg, "login URL")
 }
 
-// TestFormatStateDirACLError verifies that ACL errors explain the Windows Explorer UAC trap and provide concrete icacls recovery commands
-func TestFormatStateDirACLError(t *testing.T) {
+// TestFormatStateDirRepairWarning verifies that the warning names every account that had access, and says both when that is expected and what to do when it is not
+func TestFormatStateDirRepairWarning(t *testing.T) {
+	msg := formatStateDirRepairWarning(`C:\ProgramData\tailsocks`, []string{`MYPC\alice`, "S-1-5-21-123-456-789-1001"})
+
+	assert.Contains(t, msg, `'C:\ProgramData\tailsocks'`)
+	assert.Contains(t, msg, `MYPC\alice, S-1-5-21-123-456-789-1001`)
+	assert.Contains(t, msg, "Its permissions were reset")
+	assert.Contains(t, msg, "Windows Explorer")
+	assert.Contains(t, msg, "remove the node from your tailnet")
+	assert.Contains(t, msg, uninstallServiceCommand)
+}
+
+// TestFormatStateDirErrors verifies that the errors about a state directory that cannot be used say who else has access to it, and how to go on
+func TestFormatStateDirErrors(t *testing.T) {
 	dir := `C:\ProgramData\tailsocks`
 
-	t.Run("unexpected user account from Explorer UAC prompt", func(t *testing.T) {
-		err := formatStateDirACLError(dir, stateDirACLIssue{
-			reason:            `it lets MYPC\alice in`,
-			unexpectedAccount: `MYPC\alice`,
-		})
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), `exists, but it lets MYPC\alice in`)
-		assert.Contains(t, err.Error(), "Windows Explorer")
-		assert.Contains(t, err.Error(), "UAC prompt")
-		assert.Contains(t, err.Error(), `icacls "C:\ProgramData\tailsocks" /remove "MYPC\alice"`)
+	t.Run("permissions cannot be reset", func(t *testing.T) {
+		err := formatStateDirRepairError(dir, []string{`MYPC\alice`, `MYPC\bob`}, os.ErrPermission)
+		require.ErrorIs(t, err, os.ErrPermission)
+		require.ErrorContains(t, err, `'C:\ProgramData\tailsocks' (MYPC\alice, MYPC\bob)`)
+		require.ErrorContains(t, err, "start fresh")
 	})
 
-	t.Run("raw SID formats with leading asterisk for icacls", func(t *testing.T) {
-		err := formatStateDirACLError(dir, stateDirACLIssue{
-			reason:            "it lets S-1-5-21-123-456-789-1001 in",
-			unexpectedAccount: "S-1-5-21-123-456-789-1001",
-		})
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), `/remove "*S-1-5-21-123-456-789-1001"`)
-	})
-
-	t.Run("unexpected owner", func(t *testing.T) {
-		err := formatStateDirACLError(dir, stateDirACLIssue{
-			reason:          `it belongs to MYPC\alice`,
-			unexpectedOwner: `MYPC\alice`,
-		})
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), `exists, but it belongs to MYPC\alice`)
-		assert.Contains(t, err.Error(), `/setowner "*S-1-5-32-544"`)
-	})
-
-	t.Run("null DACL resets permissions", func(t *testing.T) {
-		err := formatStateDirACLError(dir, stateDirACLIssue{
-			reason: "it lets everyone in",
-		})
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "exists, but it lets everyone in")
-		assert.Contains(t, err.Error(), "/inheritance:r /grant:r")
-	})
-
-	t.Run("underlying read error preserved", func(t *testing.T) {
-		cause := os.ErrPermission
-		err := formatStateDirACLError(dir, stateDirACLIssue{
-			reason: "its permissions cannot be read",
-			cause:  cause,
-		})
-		require.ErrorIs(t, err, cause)
+	t.Run("belongs to another account", func(t *testing.T) {
+		err := formatStateDirOwnerError(dir, `MYPC\alice`)
+		require.ErrorContains(t, err, `belongs to MYPC\alice`)
+		require.ErrorContains(t, err, `icacls "C:\ProgramData\tailsocks" /setowner "*S-1-5-32-544"`)
+		require.ErrorContains(t, err, "start fresh")
 	})
 }
 

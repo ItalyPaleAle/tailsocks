@@ -5,7 +5,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
 
 	"golang.org/x/sys/windows"
@@ -42,13 +41,13 @@ func removeEventLogSource(source string) error {
 	return nil
 }
 
-// openServiceEventLogger opens the Windows Event Log for source, falling back to nil if Event Log is unavailable
-func openServiceEventLogger(source string) *serviceEventLogger {
+// openServiceEventLogger opens the Windows Event Log for source
+// The logger it returns with an error is nil, which is safe to use and does nothing
+func openServiceEventLogger(source string) (*serviceEventLogger, error) {
 	logHandle, err := eventlog.Open(source)
 	if err != nil {
-		slog.Warn("Failed to open Windows Event Log; service events will not be written to Event Log", "source", source, "error", err)
-		return nil
+		return nil, fmt.Errorf("failed to open the Windows Event Log for source '%s': %w", source, err)
 	}
 
-	return newServiceEventLogger(logHandle)
+	return newServiceEventLogger(logHandle), nil
 }

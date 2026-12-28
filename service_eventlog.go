@@ -13,10 +13,11 @@ import (
 const (
 	// Event IDs written to the Windows Application Event Log
 	// EventCreate.exe only includes message templates for IDs 1 through 1000
-	eventIDLoginURL        uint32 = 1
-	eventIDAuthExpired     uint32 = 2
-	eventIDReauthenticated uint32 = 3
-	eventIDStartupError    uint32 = 4
+	eventIDLoginURL         uint32 = 1
+	eventIDAuthExpired      uint32 = 2
+	eventIDReauthenticated  uint32 = 3
+	eventIDStartupError     uint32 = 4
+	eventIDStateDirRepaired uint32 = 5
 
 	// Internal rate-limit and deduplication bucket keys
 	eventBucketLoginURL        = "login_url"
@@ -221,6 +222,19 @@ func (l *serviceEventLogger) LogStartupError(runErr error, started bool) {
 	err := l.sink.Error(eventIDStartupError, prefix+errText)
 	if err != nil {
 		slog.Debug("Failed to write error event to Windows Event Log", "error", err)
+	}
+}
+
+// LogStateDirRepaired writes a warning event when the service had to reset the permissions of the state directory
+// This happens at most once per start, so it needs no rate limit
+func (l *serviceEventLogger) LogStateDirRepaired(warning string) {
+	if l == nil || l.sink == nil {
+		return
+	}
+
+	err := l.sink.Warning(eventIDStateDirRepaired, warning)
+	if err != nil {
+		slog.Debug("Failed to write state directory event to Windows Event Log", "error", err)
 	}
 }
 

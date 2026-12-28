@@ -37,18 +37,19 @@ func main() {
 
 	opts := parseOptions()
 
-	err = setLogger(opts.LogFile)
-	if err != nil {
-		kitslog.FatalError(slog.Default(), "failed to set up logging", err)
-	}
-
 	// A process started by the Windows service manager has to report to it, and stops when it says so
+	// It sets up logging on its own, since the log file can be in a folder whose permissions it has to check first
 	handled, err = runAsService(opts)
 	if err != nil {
 		kitslog.FatalError(slog.Default(), "failed to run as a service", err)
 	}
 	if handled {
 		return
+	}
+
+	err = setLogger(opts.LogFile)
+	if err != nil {
+		kitslog.FatalError(slog.Default(), "failed to set up logging", err)
 	}
 
 	ctx := signals.SignalContext(context.Background())

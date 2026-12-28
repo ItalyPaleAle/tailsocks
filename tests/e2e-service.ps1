@@ -26,6 +26,11 @@ $stateDir = Join-Path $env:ProgramData $testName
 $logFile = Join-Path $stateDir 'tailsocks.log'
 $passwordFile = Join-Path $stateDir 'password.txt'
 
+# The built-in Users group, whose name depends on the language of Windows
+$usersSid = 'S-1-5-32-545'
+$usersName = [System.Security.Principal.SecurityIdentifier]::new($usersSid).Translate([System.Security.Principal.NTAccount]).Value
+$testStart = Get-Date
+
 $tailnetFlags = @('--exit-node', 'e2e', '--login-server', 'http://127.0.0.1:1')
 $serviceFlags = $tailnetFlags + @('--state-dir', $stateDir, '--auth-password', "@$passwordFile")
 # Just a file name, which has to end up in the state directory
@@ -61,10 +66,12 @@ function Invoke-Tailsocks([string] $Path, [string[]] $Arguments) {
     }
 }
 
-function Assert-Succeeds([string[]] $Arguments, [string] $Message) {
+function Assert-Succeeds([string[]] $Arguments, [string[]] $Messages) {
     $result = Invoke-Tailsocks $exe $Arguments
     Assert-True ($result.ExitCode -eq 0) "Expected '$($Arguments[0])' to succeed, but it exited with $($result.ExitCode): $($result.Output)"
-    Assert-True ($result.Output.Contains($Message)) "Expected the output of '$($Arguments[0])' to contain '$Message', but it was: $($result.Output)"
+    foreach ($message in $Messages) {
+        Assert-True ($result.Output.Contains($message)) "Expected the output of '$($Arguments[0])' to contain '$message', but it was: $($result.Output)"
+    }
 }
 
 function Assert-Refused([string[]] $Arguments, [string] $Message, [string] $Path = $exe) {
@@ -89,6 +96,25 @@ function Assert-StateDirLocked {
 
     $accounts = @($acl.GetAccessRules($true, $true, $sidType) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
     Assert-True (($accounts -join ' ') -eq "$system $administrators") "Expected only SYSTEM and the administrators to have access to the state directory, but it is: $accounts"
+}
+
+# Gives every user access to the state directory and everything in it, like Windows Explorer does for one account after a click on Continue
+function Open-StateDir {
+    & icacls.exe $stateDir /grant "*${usersSid}:(OI)(CI)F" | Out-Null
+    Assert-True ($LASTEXITCODE -eq 0) 'Failed to give the users access to the state directory'
+    Assert-True (Test-UsersAccess $passwordFile) 'Expected the users to have access to the files in the state directory'
+}
+
+function Test-UsersAccess([string] $Path) {
+    $rules = (Get-Acl -LiteralPath $Path).GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+    @($rules | Where-Object { $_.IdentityReference.Value -eq $usersSid }).Count -gt 0
+}
+
+# Returns the text of the warnings that the service wrote to the Event Log about the permissions of the state directory
+function Get-StateDirWarnings {
+    Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 5; StartTime = $testStart } -ErrorAction SilentlyContinue |
+        Where-Object { $_.ProviderName -eq $serviceName } |
+        ForEach-Object { $_.Properties[0].Value }
 }
 
 function Wait-Running([int] $PreviousProcessId = 0) {
@@ -174,6 +200,25 @@ try {
 
     Write-Host 'PASS: the service is restarted after a failure'
 
+    Write-Host 'Giving other users access to the state directory, then restarting the service...'
+
+    # The service has started twice by now, with nothing to fix
+    Assert-True (@(Get-StateDirWarnings).Count -eq 0) "Expected no warning about the state directory yet, but got: $(Get-StateDirWarnings)"
+
+    Open-StateDir
+    Restart-Service -Name $serviceName
+    $processId = Wait-Running -PreviousProcessId $processId
+    Wait-Until 'the service warns about the state directory' { @(Get-StateDirWarnings).Count -gt 0 }
+    $warnings = @(Get-StateDirWarnings)
+    Assert-True ($warnings.Count -eq 1 -and $warnings[0].Contains($usersName)) "Expected one warning that names '$usersName', but got: $warnings"
+    Assert-StateDirLocked
+    Assert-True (-not (Test-UsersAccess $passwordFile)) 'Expected the users to lose access to the files in the state directory'
+
+    Start-Sleep -Seconds 5
+    Assert-True ((Get-TestService).ProcessId -eq $processId) 'Expected the service to stay up after locking the state directory, but it stopped or was restarted'
+
+    Write-Host 'PASS: the service locks the state directory again when it starts'
+
     Write-Host 'Uninstalling the service while it runs...'
 
     Assert-Succeeds @('uninstall-service') "Stopped and removed the $serviceName service"
@@ -188,8 +233,11 @@ try {
     Write-Host 'Installing again with other flags, and without a log file...'
 
     Remove-Item -LiteralPath $logFile
-    Assert-Succeeds (@('install-service') + $serviceFlags + @('--hostname', 'tailsocks-e2e')) 'Logs are not written to a file'
+    Open-StateDir
+    Assert-Succeeds (@('install-service') + $serviceFlags + @('--hostname', 'tailsocks-e2e')) @('Logs are not written to a file', 'Other accounts had access to the state directory', $usersName)
     $processId = Wait-Running
+    Assert-StateDirLocked
+    Assert-True (-not (Test-UsersAccess $passwordFile)) 'Expected the users to lose access to the files in the state directory'
     $pathName = (Get-TestService).PathName
     Assert-True ($pathName.Contains('--hostname tailsocks-e2e')) 'Expected the command line of the service to have the new flags'
     Assert-True (-not $pathName.Contains('--log-file')) "Expected the command line of the service not to have a log file, but it is: $pathName"

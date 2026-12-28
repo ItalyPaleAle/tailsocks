@@ -140,70 +140,36 @@ func serviceLogMessage(logFile string, tailcatMode bool) string {
 	}
 }
 
-// stateDirACLIssue describes why an existing Windows --state-dir failed the strict Administrators/SYSTEM ACL check
-type stateDirACLIssue struct {
-	// Reason phrase fitting into "the state directory '<dir>' exists, but <Reason>, so the service cannot trust it"
-	reason string
-
-	// Set when a non-admin account has an allow ACE on the state directory (commonly caused by Windows Explorer's UAC prompt)
-	unexpectedAccount string
-
-	// Set when the folder owner is neither Administrators nor SYSTEM
-	unexpectedOwner string
-
-	// Underlying error when reading permissions failed
-	cause error
+// formatStateDirRepairWarning returns the warning about accounts that had access to the state directory on Windows, after they lost it
+func formatStateDirRepairWarning(dir string, accounts []string) string {
+	return fmt.Sprintf(
+		"Other accounts had access to the state directory '%s', which holds the keys of the node: %s\n"+
+			"Its permissions were reset, so that only SYSTEM and the administrators can open it.\n"+
+			"This is expected if you opened the folder in Windows Explorer and clicked Continue, which adds your user account to its permissions, or if you created the folder yourself.\n"+
+			"If you do not recognize an account, it may have copied the keys or changed the files: remove the node from your tailnet, run '%s', delete the folder, then install the service again",
+		dir, strings.Join(accounts, ", "), uninstallServiceCommand,
+	)
 }
 
-// formatICACLSAccount formats an account name or raw SID for icacls commands
-// icacls requires a leading '*' before raw SIDs (e.g. "*S-1-5-21-..."), whereas domain\user names are passed directly
-func formatICACLSAccount(account string) string {
-	if strings.HasPrefix(account, "S-1-") {
-		return "*" + account
-	}
-
-	return account
+// formatStateDirRepairError returns the error for a state directory on Windows that other accounts have access to, and whose permissions could not be reset
+func formatStateDirRepairError(dir string, accounts []string, cause error) error {
+	return fmt.Errorf(
+		"other accounts have access to the state directory '%s' (%s), and its permissions could not be reset: %w.\n"+
+			"Fix this from an administrator terminal and try again, or remove the directory to start fresh",
+		dir, strings.Join(accounts, ", "), cause,
+	)
 }
 
-// formatStateDirACLError builds a clear, actionable error when an existing Windows --state-dir has unsafe permissions
-func formatStateDirACLError(dir string, issue stateDirACLIssue) error {
-	switch {
-	case issue.unexpectedAccount != "":
-		icaclsTarget := formatICACLSAccount(issue.unexpectedAccount)
-		return fmt.Errorf(
-			"the state directory '%s' exists, but %s, so the service cannot trust it.\n"+
-				"This commonly happens after opening the folder in Windows Explorer and clicking Continue on the UAC prompt, which permanently adds your user account to the folder's ACL.\n"+
-				"To keep your existing Tailscale state, remove that entry from an administrator terminal and try again:\n"+
-				"  icacls \"%s\" /remove \"%s\"\n"+
-				"Or remove the directory (or pass a folder that does not exist yet) to start fresh",
-			dir, issue.reason, dir, icaclsTarget,
-		)
-
-	case issue.unexpectedOwner != "":
-		return fmt.Errorf(
-			"the state directory '%s' exists, but %s, so the service cannot trust it.\n"+
-				"This can happen if the folder was created outside install-service or its ownership was changed in Windows Explorer.\n"+
-				"To keep your existing Tailscale state, restore Administrators ownership from an administrator terminal and try again:\n"+
-				"  icacls \"%s\" /setowner \"*S-1-5-32-544\"\n"+
-				"Or remove the directory (or pass a folder that does not exist yet) to start fresh",
-			dir, issue.reason, dir,
-		)
-
-	case issue.cause != nil:
-		return fmt.Errorf(
-			"the state directory '%s' exists, but %s (%w), so the service cannot trust it: remove it, or pass a folder that does not exist yet",
-			dir, issue.reason, issue.cause,
-		)
-
-	default:
-		return fmt.Errorf(
-			"the state directory '%s' exists, but %s, so the service cannot trust it.\n"+
-				"To keep your existing Tailscale state, reset its permissions to SYSTEM and Administrators only from an administrator terminal and try again:\n"+
-				"  icacls \"%s\" /inheritance:r /grant:r \"*S-1-5-18:(OI)(CI)F\" \"*S-1-5-32-544:(OI)(CI)F\"\n"+
-				"Or remove the directory (or pass a folder that does not exist yet) to start fresh",
-			dir, issue.reason, dir,
-		)
-	}
+// formatStateDirOwnerError returns the error for a state directory on Windows that belongs to neither the administrators nor SYSTEM
+func formatStateDirOwnerError(dir string, owner string) error {
+	return fmt.Errorf(
+		"the state directory '%s' belongs to %s, who may have put files of their own in it, so the service cannot trust it.\n"+
+			"This can happen if the folder was created from a terminal that is not elevated, or if its owner was changed in Windows Explorer.\n"+
+			"If you trust what is in the folder and want to keep your existing Tailscale state, make the administrators its owner from an administrator terminal and try again:\n"+
+			"  icacls \"%s\" /setowner \"*S-1-5-32-544\"\n"+
+			"Or remove the directory to start fresh",
+		dir, owner, dir,
+	)
 }
 
 // servicePath returns the absolute path of a file the service reads or writes, which has to be inside the state directory

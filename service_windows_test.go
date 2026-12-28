@@ -123,32 +123,15 @@ func TestOpenNoFollow(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// TestLockStateDirRefusesUnlocked verifies that a state directory that exists, but that install-service did not create, is refused and left as it was
-// Others may still hold a handle to it, and a handle keeps the access it was opened with after the permissions change
-func TestLockStateDirRefusesUnlocked(t *testing.T) {
-	dir := t.TempDir()
-	err := os.WriteFile(filepath.Join(dir, tsnetStateFile), nil, 0o600)
-	require.NoError(t, err)
-
-	before := securityOf(t, dir)
-
-	err = lockStateDir(dir)
-	require.ErrorContains(t, err, "exists, but")
-	require.ErrorContains(t, err, "icacls")
-	assert.Equal(t, before, securityOf(t, dir))
-}
-
 // TestLockStateDir verifies that a missing state directory is created owned by the administrators, with access only for them and SYSTEM
-// It also verifies that installing again keeps the directory, and resets what an administrator put in it in the meantime
-// Only an elevated process can make the Administrators group the owner, so the test is skipped in any other
+// It also verifies that when others are let into something inside it, their access is removed and they are reported, and that nothing is reported or changed when there is nothing to fix
 func TestLockStateDir(t *testing.T) {
-	if !windows.GetCurrentProcessToken().IsElevated() {
-		t.Skip("needs an elevated process")
-	}
+	requireElevated(t)
 
 	dir := filepath.Join(t.TempDir(), "state")
-	err := lockStateDir(dir)
+	accounts, err := lockStateDir(dir)
 	require.NoError(t, err)
+	assert.Empty(t, accounts)
 
 	// The directory has a protected DACL of its own from the moment it exists
 	assert.Contains(t, assertLocked(t, dir, false), "D:P")
@@ -167,33 +150,255 @@ func TestLockStateDir(t *testing.T) {
 	require.NoError(t, err)
 
 	// What was added starts out owned by the administrator who added it, with an explicit grant for every user
-	user, err := windows.GetCurrentProcessToken().GetTokenUser()
-	require.NoError(t, err)
-
-	sd, err := windows.SecurityDescriptorFromString("D:(A;;FA;;;BU)")
-	require.NoError(t, err)
-
-	dacl, _, err := sd.DACL()
-	require.NoError(t, err)
-
+	user := currentUser(t)
 	for _, path := range []string{stateFile, certsDir, certFile} {
-		err = windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION, user.User.Sid, nil, dacl, nil)
-		require.NoError(t, err)
+		setSecurity(t, path, "O:"+user.String()+"D:P(A;;FA;;;BU)")
 
-		// Before the second install they all fail the checks below, so passing them afterwards is the doing of lockStateDir
+		// Before the directory is locked again they all fail the checks below, so passing them afterwards is the doing of lockStateDir
 		before := securityOf(t, path)
 		require.NotContains(t, before, "O:BA")
 		require.Contains(t, before, ";;;BU)")
 	}
 
-	err = lockStateDir(dir)
+	accounts, err = lockStateDir(dir)
 	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{accountName(wellKnownSID(t, windows.WinBuiltinUsersSid)), accountName(user)}, accounts)
 
 	// The directory keeps its protected DACL, while everything inside it only inherits
 	assert.Contains(t, assertLocked(t, dir, false), "D:P")
 	assertLocked(t, stateFile, true)
 	assertLocked(t, certsDir, true)
 	assertLocked(t, certFile, true)
+
+	// Locking it once more has nothing to fix, or to warn about
+	before := map[string]string{}
+	for _, path := range []string{dir, stateFile, certsDir, certFile} {
+		before[path] = securityOf(t, path)
+	}
+
+	accounts, err = lockStateDir(dir)
+	require.NoError(t, err)
+	assert.Empty(t, accounts)
+	for path, want := range before {
+		assert.Equal(t, want, securityOf(t, path), path)
+	}
+}
+
+// TestLockStateDirExplorer verifies that an account that was given access to the folder and everything in it, as Windows Explorer does after a click on Continue, loses it again
+// The files inside inherit again afterwards, so that opening the folder in Explorer the next time also gives access to them
+func TestLockStateDirExplorer(t *testing.T) {
+	requireElevated(t)
+
+	dir, stateFile := newLockedStateDir(t)
+	grantUsers(t, dir)
+	require.Contains(t, securityOf(t, stateFile), ";;;BU)")
+
+	accounts, err := lockStateDir(dir)
+	require.NoError(t, err)
+	assert.Equal(t, []string{accountName(wellKnownSID(t, windows.WinBuiltinUsersSid))}, accounts)
+
+	assert.Contains(t, assertLocked(t, dir, false), "D:P")
+	assertLocked(t, stateFile, true)
+}
+
+// TestLockStateDirWithoutAccess verifies that the permissions are also fixed when they leave out the administrators and SYSTEM, or are missing, which lets everyone in
+func TestLockStateDirWithoutAccess(t *testing.T) {
+	requireElevated(t)
+
+	guests := accountName(wellKnownSID(t, windows.WinBuiltinGuestsSid))
+	tests := map[string]struct {
+		sddl string
+		want string
+	}{
+		"only another account": {sddl: "O:BAD:P(A;OICI;FA;;;BG)", want: guests},
+		"no DACL":              {sddl: "O:BAD:NO_ACCESS_CONTROL", want: "Everyone"},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			dir, stateFile := newLockedStateDir(t)
+			certsDir := filepath.Join(dir, "certs")
+			err := os.Mkdir(certsDir, 0o700)
+			require.NoError(t, err)
+
+			for _, path := range []string{stateFile, certsDir, dir} {
+				setSecurity(t, path, tc.sddl)
+			}
+
+			accounts, err := lockStateDir(dir)
+			require.NoError(t, err)
+			assert.Equal(t, []string{tc.want}, accounts)
+
+			assert.Contains(t, assertLocked(t, dir, false), "D:P")
+			assertLocked(t, stateFile, true)
+			assertLocked(t, certsDir, true)
+		})
+	}
+}
+
+// TestLockStateDirRefusesOwner verifies that a folder that belongs to another account is refused and left as it was
+// Any user can create a folder in C:\ProgramData, with a Tailscale state of their choice in it
+func TestLockStateDirRefusesOwner(t *testing.T) {
+	requireElevated(t)
+
+	dir, _ := newLockedStateDir(t)
+	user := currentUser(t)
+	setSecurity(t, dir, "O:"+user.String()+"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+	before := securityOf(t, dir)
+
+	accounts, err := lockStateDir(dir)
+	require.ErrorContains(t, err, "belongs to "+accountName(user))
+	require.ErrorContains(t, err, "icacls")
+	assert.Empty(t, accounts)
+	assert.Equal(t, before, securityOf(t, dir))
+}
+
+// TestLockStateDirRefusesLinks verifies that a link inside the state directory is refused before any permission is changed, neither on this side of the link nor on the other
+func TestLockStateDirRefusesLinks(t *testing.T) {
+	requireElevated(t)
+
+	tests := map[string]struct {
+		link    func(t *testing.T, link string, target string)
+		file    bool
+		wantErr string
+	}{
+		"junction": {
+			link:    createJunction,
+			wantErr: "it is a link",
+		},
+		"hard link": {
+			link: func(t *testing.T, link string, target string) {
+				t.Helper()
+
+				err := os.Link(target, link)
+				require.NoError(t, err)
+			},
+			file:    true,
+			wantErr: "it is a hard link",
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			dir, _ := newLockedStateDir(t)
+
+			target := filepath.Join(t.TempDir(), "target")
+			var err error
+			if tc.file {
+				err = os.WriteFile(target, nil, 0o600)
+			} else {
+				err = os.Mkdir(target, 0o700)
+			}
+			require.NoError(t, err)
+
+			tc.link(t, filepath.Join(dir, "linked"), target)
+			setSecurity(t, dir, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;BU)")
+			beforeDir := securityOf(t, dir)
+			beforeTarget := securityOf(t, target)
+
+			accounts, err := lockStateDir(dir)
+			require.ErrorContains(t, err, "linked")
+			require.ErrorContains(t, err, tc.wantErr)
+			assert.Empty(t, accounts)
+			assert.Equal(t, beforeDir, securityOf(t, dir))
+			assert.Equal(t, beforeTarget, securityOf(t, target))
+		})
+	}
+}
+
+// TestIsStateDirManaged verifies that a service that does not run as LocalSystem leaves the permissions of its state directory alone, even in C:\ProgramData
+func TestIsStateDirManaged(t *testing.T) {
+	if currentUser(t).IsWellKnown(windows.WinLocalSystemSid) {
+		t.Skip("needs a process that does not run as LocalSystem")
+	}
+
+	programData, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, 0)
+	require.NoError(t, err)
+
+	managed, err := isStateDirManaged(filepath.Join(programData, "tailsocks"))
+	require.NoError(t, err)
+	assert.False(t, managed)
+}
+
+// requireElevated skips the test unless the process is elevated
+// Only an elevated process can make the Administrators group the owner of a file, or get the privileges that lockStateDir uses
+func requireElevated(t *testing.T) {
+	t.Helper()
+
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		t.Skip("needs an elevated process")
+	}
+}
+
+// newLockedStateDir creates a state directory the way install-service does, with a state file in it, and returns the path of both
+func newLockedStateDir(t *testing.T) (dir string, stateFile string) {
+	t.Helper()
+
+	dir = filepath.Join(t.TempDir(), "state")
+	_, err := lockStateDir(dir)
+	require.NoError(t, err)
+
+	stateFile = filepath.Join(dir, tsnetStateFile)
+	err = os.WriteFile(stateFile, nil, 0o600)
+	require.NoError(t, err)
+
+	// Whether a new file belongs to the administrators or to the account that created it depends on the settings of the machine, and this leaves only the former
+	_, err = lockStateDir(dir)
+	require.NoError(t, err)
+
+	return dir, stateFile
+}
+
+// currentUser returns the account that runs the test
+func currentUser(t *testing.T) *windows.SID {
+	t.Helper()
+
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	require.NoError(t, err)
+
+	return user.User.Sid
+}
+
+// wellKnownSID returns the SID of a built-in account, whose name depends on the language of Windows
+func wellKnownSID(t *testing.T, sidType windows.WELL_KNOWN_SID_TYPE) *windows.SID {
+	t.Helper()
+
+	sid, err := windows.CreateWellKnownSid(sidType)
+	require.NoError(t, err)
+
+	return sid
+}
+
+// setSecurity sets the protected DACL of path, and its owner when there is one, from an SDDL string
+// Unlike icacls it leaves what is inside a folder as it is, so that each test controls what every file starts out with
+func setSecurity(t *testing.T, path string, sddl string) {
+	t.Helper()
+
+	sd, err := windows.SecurityDescriptorFromString(sddl)
+	require.NoError(t, err)
+
+	info := windows.SECURITY_INFORMATION(windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION)
+	if strings.HasPrefix(sddl, "O:") {
+		info |= windows.OWNER_SECURITY_INFORMATION
+	}
+
+	h, err := openNoFollow(path, 0)
+	require.NoError(t, err)
+	defer func() {
+		_ = windows.CloseHandle(h)
+	}()
+
+	err = windows.SetKernelObjectSecurity(h, info, sd)
+	require.NoError(t, err)
+}
+
+// grantUsers gives every user full access to a folder and everything in it, like Windows Explorer does for one account after a click on Continue
+func grantUsers(t *testing.T, dir string) {
+	t.Helper()
+
+	out, err := exec.CommandContext(t.Context(), "icacls", dir, "/grant", "*S-1-5-32-545:(OI)(CI)F").CombinedOutput() // #nosec G204 -- the path is a test folder
+	require.NoError(t, err, string(out))
+	require.Contains(t, securityOf(t, dir), ";;;BU)")
 }
 
 // securityOf returns the owner and the DACL of path as an SDDL string
