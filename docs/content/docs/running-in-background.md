@@ -65,7 +65,7 @@ If the node is not logged in yet, `install-service` waits briefly and prints the
 
 ### Viewing service events and re-authenticating
 
-The Windows service writes key lifecycle events — initial login URLs, authentication expiration and re-authentication URLs, authentication recovery, warnings about access to the state directory, and startup errors — to the Windows **Application** Event Log under the source `tailsocks`.
+The Windows service writes key lifecycle events (initial login URLs, authentication expiration and re-authentication URLs, other warnings and errors) to the Windows Application Event Log, under the source `tailsocks`.
 
 To view recent events from PowerShell:
 
@@ -73,17 +73,17 @@ To view recent events from PowerShell:
 Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='tailsocks'} -MaxEvents 20 | Format-List TimeCreated, LevelDisplayName, Message
 ```
 
-You can also open **Event Viewer** → **Windows Logs** → **Application** and filter by source `tailsocks`.
+You can also open *Event Viewer* → *Windows Logs* → *Application* and filter by source `tailsocks`.
 
-If the node's Tailscale key expires later, the service logs a warning with a new login URL to the Application Event Log. Open that URL in a browser and the service reconnects automatically — no need to reinstall the service or enable `--log-file`.
+If the node's Tailscale key expires later, the service logs a warning with a new login URL to the Application Event Log. Open that URL in a browser and the service reconnects automatically (no need to reinstall the service or enable `--log-file`).
 
-If you also want full JSON logs on disk (for example while troubleshooting), pass `--log-file`: just a file name such as `tailsocks.log` creates it inside `--state-dir` (a path with a folder also works, as long as it is inside the state directory). When the file reaches 10 MB it is renamed to `tailsocks.log.old`, replacing the previous one. Note that Tailscale still keeps a log buffer of its own in the state directory (`tailscaled.log1.txt` and `tailscaled.log2.txt`), which `--log-file` does not control.
+If you also want full JSON logs on disk (for example while troubleshooting), pass `--log-file` with a file name such as `tailsocks.log`, which creates the log file inside `--state-dir`. When the file reaches 10 MB it is renamed to `tailsocks.log.old`, replacing the previous one. Note that Tailscale still keeps a log buffer of its own in the state directory (`tailscaled.log1.txt` and `tailscaled.log2.txt`), which `--log-file` does not control.
 
 ### Notes
 
 - `--state-dir` has to be a folder right inside `C:\ProgramData`, such as `C:\ProgramData\tailsocks`. The service runs as LocalSystem, so no other user may be able to rename a folder on the way to its state, and in `C:\ProgramData` they can't. Pass it explicitly as above.
-- The state directory holds the keys of the node, so only `SYSTEM` and the `Administrators` group have access to it. If you open it in Windows Explorer and click *Continue*, Windows gives your user account, and every program you run, access to the folder. That is fine for a quick look at the logs. When you are done, run `Restart-Service tailsocks` from an administrator terminal to remove that access again.
-- TailSocks checks the permissions of the state directory each time the service starts, and when you run `install-service`. If other accounts have access, it removes it and shows a warning that names them: `install-service` prints it, and the service writes it to the Application Event Log. If you don't recognize an account, see [Troubleshooting](/docs/troubleshooting#windows-warning-about-access-to-the-state-directory).
+- The state directory holds the keys of the node, so only `SYSTEM` and the `Administrators` group have access to it. If you open it in Windows Explorer and click *Continue*, Windows gives your user account, and every program you run, access to the folder. When you are done, run `Restart-Service tailsocks` from an administrator terminal to remove that access again.
+- TailSocks checks the permissions of the state directory each time the service starts, and when you run `install-service`. If other accounts have access, it removes then and shows a warning. If you don't recognize an account, see [Troubleshooting](/docs/troubleshooting#windows-warning-about-access-to-the-state-directory).
 - TailSocks refuses a state directory that belongs to another user, or that has a link inside.
 - A `tailsocks` run from a terminal that is not elevated can't use `--state-dir`. When you install again, `install-service` also refuses a state directory with folders but no `tailscaled.state` from an earlier run.
 - The service doesn't run as you, so it doesn't see your environment variables or your home folder. For that reason `install-service` refuses `--oauth2`, an auth key in `TS_AUTHKEY`, `--auth-password -` and `--experimental-tailcat -`.

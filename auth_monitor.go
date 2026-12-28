@@ -90,7 +90,7 @@ func (m *ipnAuthMonitor) start(ctx context.Context) <-chan struct{} {
 
 	watcher, err := m.client.WatchIPNBus(ctx, ipn.NotifyInitialState)
 	if err != nil && ctx.Err() == nil {
-		slog.Warn("Failed to watch Tailscale IPN bus for auth events; will retry", "error", err)
+		slog.Warn("Failed to watch Tailscale IPN bus for auth events - will retry", "error", err)
 	}
 
 	go func() {
@@ -137,7 +137,7 @@ func (m *ipnAuthMonitor) run(ctx context.Context, initialWatcher ipnBusWatcher) 
 				if ctx.Err() != nil {
 					return
 				}
-				slog.Debug("Tailscale IPN bus watcher closed unexpectedly; re-attaching", "error", err)
+				slog.Debug("Tailscale IPN bus watcher closed unexpectedly - re-attaching", "error", err)
 				select {
 				case <-ctx.Done():
 					return
@@ -178,7 +178,7 @@ func (m *ipnAuthMonitor) handleNotify(ctx context.Context, n ipn.Notify) {
 
 				hasURL := n.BrowseToURL != nil && strings.TrimSpace(*n.BrowseToURL) != ""
 				if !hasURL {
-					slog.Warn("Tailscale authentication expired; requesting a new login URL")
+					slog.Warn("Tailscale authentication expired - requesting a new login URL")
 					if m.observer != nil {
 						m.observer.OnAuthExpired()
 					}

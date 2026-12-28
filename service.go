@@ -56,7 +56,7 @@ func serviceArgs(userArgs []string, opts *Options) (args []string, logFile strin
 
 	// The arguments are saved in the configuration of the service, which every user of the machine can read
 	if strings.TrimSpace(opts.AuthKey) != "" {
-		return nil, "", errors.New("--authkey would be saved in the configuration of the service, which every user of the machine can read: leave it out, and log in interactively using the URL install-service prints (or the Windows Event Log)")
+		return nil, "", errors.New("--authkey would be saved in the configuration of the service, which every user of the machine can read: leave it out, and log in interactively using the URL install-service prints (or the Windows Application Event Log)")
 	}
 	if password != "" && !strings.HasPrefix(password, "@") {
 		return nil, "", errors.New("--auth-password with the password itself would be saved in the configuration of the service, which every user of the machine can read: put it in a file inside --state-dir and use '@path/to/file' instead")
@@ -65,11 +65,11 @@ func serviceArgs(userArgs []string, opts *Options) (args []string, logFile strin
 	// The service does not run as this user, so it gets neither the environment of this terminal nor this home folder
 	// Without these refusals the service would ignore the auth key and wait for a login, or keep failing to find the OAuth2 credentials
 	if opts.OAuth2 {
-		return nil, "", errors.New("--oauth2 reads its credentials from the home folder of the user or from environment variables, which the service does not get: leave it out, and log in interactively using the URL install-service prints (or the Windows Event Log)")
+		return nil, "", errors.New("--oauth2 reads its credentials from the home folder of the user or from environment variables, which the service does not get: leave it out, and log in interactively using the URL install-service prints (or the Windows Application Event Log)")
 	}
 	for _, name := range []string{"TS_AUTHKEY", "TS_AUTH_KEY"} {
 		if strings.TrimSpace(os.Getenv(name)) != "" {
-			return nil, "", fmt.Errorf("%s is set, but the service does not get the environment of this terminal, so it would not use it: clear it, and log in interactively using the URL install-service prints (or the Windows Event Log)", name)
+			return nil, "", fmt.Errorf("%s is set, but the service does not get the environment of this terminal, so it would not use it: clear it, and log in interactively using the URL install-service prints (or the Windows Application Event Log)", name)
 		}
 	}
 
